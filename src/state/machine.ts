@@ -40,8 +40,10 @@ export interface AppState {
 export type Action =
   | { type: 'INPUT_INVALID'; message: string }
   | { type: 'SUBMIT_URL'; target: Target }
+  | { type: 'UPDATE_SETTINGS'; patch: Partial<CrawlSettings> }
   | { type: 'ANALYSIS_DONE'; policy: RobotsPolicy; candidates: PathCandidate[] }
   | { type: 'ANALYSIS_FAILED'; message: string }
+  | { type: 'CANCEL_ANALYSIS' }
   | { type: 'CONTINUE' }
   | { type: 'BACK' }
   | { type: 'START_CRAWL'; selected: string[]; settings: CrawlSettings }
@@ -93,6 +95,10 @@ export function reducer(state: AppState, action: Action): AppState {
       if (state.screen !== 'input') return state;
       return { ...state, error: { kind: 'invalid-url', message: action.message } };
 
+    case 'UPDATE_SETTINGS':
+      if (state.screen !== 'input') return state;
+      return { ...state, settings: { ...state.settings, ...action.patch } };
+
     case 'SUBMIT_URL':
       if (state.screen !== 'input') return state;
       return { ...state, screen: 'analyzing', target: action.target, policy: null, candidates: [], error: null };
@@ -110,6 +116,10 @@ export function reducer(state: AppState, action: Action): AppState {
     case 'ANALYSIS_FAILED':
       if (state.screen !== 'analyzing') return state;
       return { ...state, screen: 'input', error: { kind: 'network', message: action.message } };
+
+    case 'CANCEL_ANALYSIS':
+      if (state.screen !== 'analyzing') return state;
+      return { ...state, screen: 'input', target: null, error: null };
 
     case 'CONTINUE':
       if (state.screen !== 'report' || isBlocked(state)) return state;

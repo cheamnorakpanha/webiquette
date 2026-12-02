@@ -1,16 +1,18 @@
 import { Box, Text, useInput } from 'ink';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { CrawlSettings } from '../config';
 import { defaultSelection, type PathCandidate } from '../core/sections';
-import { DisallowedColumn, ErrorLine, useTerminalRows } from './components';
-import { clamp, formatDelay, windowAround } from './format';
+import { DisallowedPanel, ErrorLine, KeyHints, Panel } from './components';
+import { clamp, windowAround } from './format';
+import { useBreakpoint, useContentRows } from './hooks';
+import { symbol, theme } from './theme';
 
 interface Props {
   candidates: PathCandidate[];
   disallowed: string[];
   settings: CrawlSettings;
-  /** Delay between requests after Crawl-delay is applied. */
-  delayMs: number;
+  /** Called with the settings as they are adjusted, so the footer chips can follow. */
+  onDraft?: (settings: CrawlSettings | null) => void;
   /** Error from the state machine, e.g. nothing selected. */
   error: string | null;
   onStart: (selected: string[], settings: CrawlSettings) => void;
@@ -31,21 +33,33 @@ function describe(candidate: PathCandidate): string {
     case 'site':
       return 'entire site';
     case 'input':
-      return `your URL · ${links}`;
+      return `your URL ${symbol.bullet} ${links}`;
     case 'robots':
-      return `Allow rule · ${links}`;
+      return `Allow rule ${symbol.bullet} ${links}`;
     case 'discovered':
       return links;
   }
 }
 
-export function PathSelector({ candidates, disallowed, settings, delayMs, error, onStart, onBack, onQuit }: Props) {
+export function PathSelector({ candidates, disallowed, settings, error, onDraft, onStart, onBack, onQuit }: Props) {
   const [cursor, setCursor] = useState(0);
   const [selected, setSelected] = useState<Set<string>>(() => new Set(defaultSelection(candidates)));
   const [draft, setDraft] = useState<CrawlSettings>(settings);
-  const rows = clamp(useTerminalRows() - 15, 4, 16);
+  const { tier } = useBreakpoint();
+  const content = useContentRows();
+  const stacked = tier === 'narrow';
+  // The heading, the legend and their gaps take 4 rows (2 more with an error); a panel needs 3 for its
+  // border and title plus 2 for the scroll indicators. Stacked panels share what is left.
+  const fixed = 4 + (error ? 2 : 0);
+  const rows = clamp(stacked ? Math.floor((content - fixed - 10) / 2) : content - fixed - 5, 1, 14);
 
-  // Disallowed paths live in their own read-only column, so the cursor can only ever land on allowed ones.
+  useEffect(() => {
+    onDraft?.(draft);
+    return () => onDraft?.(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft]);
+
+  // Disallowed paths live in their own locked panel, so the cursor can only ever land on allowed ones.
   useInput((input, key) => {
     if (key.ctrl || key.meta) return;
 
@@ -79,53 +93,54 @@ export function PathSelector({ candidates, disallowed, settings, delayMs, error,
 
   return (
     <Box flexDirection="column">
-      <Text>Choose what to crawl. Only links under the selected paths are followed.</Text>
+      <Text wrap="truncate-end">
+        <Text bold>Choose what to crawl.</Text>
+        <Text color={theme.muted}> Only links under the selected paths are followed.</Text>
+      </Text>
 
-      <Box marginTop={1} gap={1}>
-        <Box flexDirection="column" flexGrow={1} flexBasis={0} borderStyle="round" borderColor="green" paddingX={1}>
-          <Text>
-            <Text bold color="green">
-              Allowed
+      <Box marginTop={1} columnGap={1} flexDirection={stacked ? 'column' : 'row'}>
+        <Panel
+          title="Allowed"
+          tint={theme.success}
+          focused
+          share={!stacked}
+          meta={<Text color={theme.muted}>{`${symbol.bullet} ${selected.size} of ${candidates.length} selected`}</Text>}
+        >
+          {start > 0 && (
+            <Text color={theme.muted}>
+              {'  '}
+              {symbol.up} {start} more
             </Text>
-            <Text dimColor>
-              {' '}
-              · {selected.size} of {candidates.length} selected
-            </Text>
-          </Text>
-          {start > 0 && <Text dimColor>  ↑ {start} more</Text>}
+          )}
           {candidates.slice(start, end).map((candidate, i) => {
             const active = start + i === cursor;
             const checked = selected.has(candidate.pattern);
             return (
               <Text key={candidate.pattern} wrap="truncate-end">
-                <Text color="cyan">{active ? '› ' : '  '}</Text>
-                <Text color={checked ? 'green' : undefined} bold={active}>
-                  {checked ? '[x]' : '[ ]'} {candidate.pattern}
+                <Text color={theme.accent} bold>
+                  {active ? `${symbol.pointer} ` : '  '}
                 </Text>
-                <Text dimColor> {describe(candidate)}</Text>
+                <Text color={checked ? theme.success : theme.muted}>{checked ? symbol.dot : symbol.ring} </Text>
+                <Text bold={active} color={checked ? theme.success : undefined}>
+                  {candidate.pattern}
+                </Text>
+                <Text color={theme.muted}> {describe(candidate)}</Text>
               </Text>
             );
           })}
-          {end < candidates.length && <Text dimColor>  ↓ {candidates.length - end} more</Text>}
-        </Box>
-        <DisallowedColumn patterns={disallowed} maxRows={rows} />
+          {end < candidates.length && (
+            <Text color={theme.muted}>
+              {'  '}
+              {symbol.down} {candidates.length - end} more
+            </Text>
+          )}
+        </Panel>
+        <DisallowedPanel patterns={disallowed} maxRows={rows} share={!stacked} />
       </Box>
 
-      <Box marginTop={1} flexDirection="column">
-        <Text>
-          <Text dimColor>Depth </Text>
-          <Text bold>{draft.maxDepth}</Text>
-          <Text dimColor> (d/D) · Max pages </Text>
-          <Text bold>{draft.maxPages}</Text>
-          <Text dimColor> (p/P) · CSV export </Text>
-          <Text bold color={draft.csv ? 'green' : undefined}>
-            {draft.csv ? 'on' : 'off'}
-          </Text>
-          <Text dimColor> (c)</Text>
-        </Text>
-        <Text dimColor>
-          {draft.concurrency} workers · {formatDelay(delayMs)} between requests · JSON is always saved
-        </Text>
+      {/* The values these keys change are shown in the chips under the input box. */}
+      <Box paddingX={1} marginTop={1}>
+        <KeyHints hints={[['d/D', 'depth'], ['p/P', 'max pages'], ['c', 'CSV export']]} />
       </Box>
 
       {error && (

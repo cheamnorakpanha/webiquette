@@ -31,6 +31,8 @@ export interface AppConfig {
   initialUrl: string;
   /** Overrides `~/Downloads` when set. */
   outputBaseDir: string | null;
+  /** False when the user passed `--no-mouse`. Left undefined, the UI turns clicks on in a real terminal. */
+  mouse?: boolean;
 }
 
 export const DEFAULT_SETTINGS: CrawlSettings = {
@@ -47,7 +49,7 @@ export const DEFAULT_SETTINGS: CrawlSettings = {
 export const HELP_TEXT = `Webiquette ${VERSION} — a polite terminal web scraper
 
 Usage
-  bun run start [url] [options]
+  webiquette [url] [options]
 
 Options
   -c, --concurrency <n>   Parallel workers (default ${DEFAULT_SETTINGS.concurrency})
@@ -57,6 +59,7 @@ Options
       --timeout <ms>      Per-request timeout (default ${DEFAULT_SETTINGS.timeoutMs})
       --retries <n>       Retries on 429/5xx/network errors (default ${DEFAULT_SETTINGS.maxRetries})
       --csv               Also export results.csv
+      --no-mouse          Keyboard only: do not listen for mouse clicks
   -o, --out <dir>         Output base directory (default ~/Downloads)
       --user-agent <ua>   Override the User-Agent header (or set WEBIQUETTE_UA)
   -h, --help              Show this help
@@ -98,6 +101,7 @@ export function parseCli(argv: string[], env: Record<string, string | undefined>
         timeout: { type: 'string' },
         retries: { type: 'string' },
         csv: { type: 'boolean' },
+        'no-mouse': { type: 'boolean' },
         out: { type: 'string', short: 'o' },
         'user-agent': { type: 'string' },
         help: { type: 'boolean', short: 'h' },
@@ -120,6 +124,7 @@ export function parseCli(argv: string[], env: Record<string, string | undefined>
       config: {
         initialUrl: positionals[0] ?? '',
         outputBaseDir: values.out ?? null,
+        mouse: values['no-mouse'] ? false : undefined,
         settings: {
           concurrency: parseIntOption('concurrency', values.concurrency, d.concurrency, 1, 16),
           maxDepth: parseIntOption('depth', values.depth, d.maxDepth, 0, 50),

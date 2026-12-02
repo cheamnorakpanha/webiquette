@@ -63,14 +63,14 @@ describe('App', () => {
     await app.sees('robots.txt found');
     expect(app.frame()).toContain('Allowed (3)');
     expect(app.frame()).toContain('Disallowed (1)');
-    expect(app.frame()).toContain('Coming soon');
+    expect(app.frame()).toContain('COMING SOON');
     expect(app.frame()).toContain('/admin/');
     expect(app.frame()).toContain('https://example.com/sitemap.xml');
 
     await app.press(ENTER);
     await app.sees('Choose what to crawl');
-    expect(app.frame()).toContain('[x] /');
-    expect(app.frame()).toContain('[ ] /blog');
+    expect(app.frame()).toContain('● /');
+    expect(app.frame()).toContain('○ /blog');
 
     // Select none, then only /blog, and turn CSV on.
     await app.press('n');
@@ -79,12 +79,12 @@ describe('App', () => {
     expect(app.frame()).toContain('Select at least one path');
     await app.press('\u001B[B');
     await app.press(' ');
-    expect(app.frame()).toContain('[x] /blog');
+    expect(app.frame()).toContain('● /blog');
     await app.press('c');
     await app.press(ENTER);
 
     await app.sees('Saved to');
-    expect(app.frame()).toContain('2 done');
+    expect(app.frame()).toContain('Crawl of example.com finished');
     expect(app.frame()).toContain('results.csv');
 
     const fetched = site.requests.map((url) => new URL(url).pathname);
@@ -95,6 +95,64 @@ describe('App', () => {
     expect(folder).toMatch(/^example\.com_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$/);
     const json = JSON.parse(await readFile(join(app.outputBaseDir, folder ?? '', 'results.json'), 'utf8'));
     expect(json.pages.map((page: { title: string }) => page.title).sort()).toEqual(['One', 'Two']);
+  });
+
+  test('greets like a shell and runs slash commands', async () => {
+    const app = await mount(fakeSite(SITE).fetch);
+
+    expect(app.frame()).toContain('The scraper that asks first.');
+    expect(app.frame()).toContain('Getting started');
+    expect(app.frame()).toContain('House rules');
+    expect(app.frame()).toContain('? shortcuts');
+    expect(app.frame()).toContain('depth 3 · pages 100');
+
+    // ? on an empty line lists the shortcuts; the next key hides them again.
+    await app.press('?');
+    expect(app.frame()).toContain('line start / end');
+
+    // Typing / opens the command menu; arrows move, Enter runs the highlighted command.
+    await app.press('/');
+    expect(app.frame()).not.toContain('line start / end');
+    expect(app.frame()).toContain('Show the current crawl settings');
+    expect(app.frame()).toContain('1 of 8');
+    await app.press('\u001B[B');
+    expect(app.frame()).toContain('2 of 8');
+    await app.press('\u0015');
+
+    await app.press('/he');
+    expect(app.frame()).not.toContain('Leave Webiquette');
+    await app.press(ENTER);
+    expect(app.frame()).toContain('● Commands');
+    expect(app.frame()).toContain('⎿  /help');
+
+    // Tab fills in a command that needs an argument instead of running it.
+    await app.press('/scr');
+    await app.press('\t');
+    expect(app.frame()).toMatch(/❯ \/scrape\s/);
+    expect(app.frame()).toContain('? shortcuts');
+    await app.press('\u0015');
+
+    await app.press('/set depth 1' + ENTER);
+    expect(app.frame()).toContain('Depth set to 1');
+    expect(app.frame()).toContain('depth 1 · pages 100');
+    await app.press('/nope' + ENTER);
+    expect(app.frame()).toContain('Unknown command /nope');
+
+    // Up arrow recalls the previous command.
+    await app.press('\u001B[A');
+    expect(app.frame()).toMatch(/│ ❯ \/nope/);
+    await app.press('\u0015');
+
+    await app.press('/clear' + ENTER);
+    expect(app.frame()).not.toContain('Unknown command');
+
+    // The setting changed by /set reaches the selection screen.
+    await app.press('/scrape example.com' + ENTER);
+    await app.sees('robots.txt found');
+    await app.press(ENTER);
+    await app.sees('Choose what to crawl');
+    expect(app.frame()).toContain('depth 1 ·');
+    expect(app.frame()).toContain('d/D depth');
   });
 
   test('shows validation and network errors on the input screen', async () => {

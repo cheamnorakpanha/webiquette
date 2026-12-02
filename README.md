@@ -11,14 +11,17 @@ A terminal UI web scraper that reads a site's `robots.txt` before it crawls, sho
 
 ```sh
 bun install
-bun run start
+bun link        # registers the `webiquette` command
+webiquette
 ```
 
 You can also pass the URL and options up front:
 
 ```sh
-bun run start https://example.com --depth 2 --max-pages 50 --csv
+webiquette https://example.com --depth 2 --max-pages 50 --csv
 ```
+
+`bun link` points the command at this folder, so code changes take effect immediately. It installs into Bun's global bin folder (`~/.bun/bin`), which must be on your `PATH` together with `bun` itself. Without linking, `bun run start` from the project folder does the same thing. To remove the command, run `bun unlink` here.
 
 ## How it works
 
@@ -28,11 +31,24 @@ bun run start https://example.com --depth 2 --max-pages 50 --csv
 4. **Crawl**: live counts of queued, in-progress, done and failed pages, the URLs being fetched, and elapsed time.
 5. **Results**: files are written to `~/Downloads/<domain>_<YYYY-MM-DD_HH-mm-ss>/` (on Windows, `C:\Users\<name>\Downloads\...`).
 
+### The prompt
+
+Webiquette runs full-screen, like `vim` or `htop`, and gives your terminal back as it was when you leave. The wordmark is at the top, the active screen in the middle, and the input box pinned to the bottom. Paste a URL to start, or type `/` to open the command menu: `↑`/`↓` pick a command, `Enter` runs it, `Tab` fills it in. Everything you type and everything that comes back stays in the transcript above the box. The command menu and the shortcuts (`?` on an empty line) open upward from the box, which never moves. The current crawl settings are shown as chips under the box, and a check or cross at the end of the box shows whether what you typed is a usable URL.
+
+| Command | What it does |
+| --- | --- |
+| `<url>` or `/scrape <url>` | Read robots.txt, then choose what to crawl |
+| `/settings` | Show the current crawl settings |
+| `/set <name> <number>` | Change `depth`, `pages`, `workers`, `delay`, `timeout` or `retries` |
+| `/csv [on\|off]` | Also export `results.csv` |
+| `/help`, `/about`, `/clear`, `/quit` | Help, background, clear the screen, leave |
+
 ### Keys
 
 | Screen | Keys |
 | --- | --- |
-| URL | `enter` analyze, `ctrl+u` clear, `esc` quit |
+| Prompt | `enter` run, `/` command menu, `tab` complete, `↑`/`↓` history, `?` shortcuts, `ctrl+u` clear, `ctrl+b` back, `ctrl+c` quit |
+| Reading robots.txt | `ctrl+b` cancel |
 | robots.txt | `enter` continue, `b` back, `q` quit |
 | Select | `↑`/`↓` move, `space` toggle, `a` all, `n` none, `d`/`D` depth −/+, `p`/`P` max pages −/+, `c` CSV on/off, `enter` start, `b` back |
 | Crawl | `ctrl+c` stop and save what was collected (press again to quit without saving) |
@@ -49,10 +65,32 @@ bun run start https://example.com --depth 2 --max-pages 50 --csv
 | `--timeout <ms>` | 15000 | Per-request timeout |
 | `--retries <n>` | 3 | Retries on 429, 5xx and network errors |
 | `--csv` | off | Also write `results.csv` |
+| `--no-mouse` | off | Keyboard only: do not listen for mouse clicks |
 | `-o, --out <dir>` | `~/Downloads` | Base output directory |
 | `--user-agent <ua>` | `Webiquette/<version> (...)` | User-Agent header; `WEBIQUETTE_UA` also works |
 
 Set a User-Agent that includes a contact address or URL when you crawl sites you do not own, so the operator can reach you.
+
+### Mouse
+
+The underlined hints at the bottom of each screen (back, quit, shortcuts, commands, choose paths, new crawl) can be clicked as well as typed. While Webiquette runs, the terminal sends clicks to the app, so selecting text with the mouse needs `Shift`+drag in most terminals. Run with `--no-mouse` to turn clicks off.
+
+Because the screen is restored on exit, Webiquette prints where the results were saved after it closes.
+
+### Terminal support
+
+The layout fills the window and re-flows when you resize it:
+
+- **Welcome screen**: the wordmark, tagline and two info panels form one block, centred both ways in the space above the input box.
+- **Wordmark**: the largest of six pre-rendered sizes that fits, with at least 4 columns of margin and room for the rest of the block.
+- **Welcome panels**: side by side from 80 columns, stacked below that, and never wider than 100 columns together. They are hidden under 24 rows; under 15 rows only the one-line wordmark is shown.
+- **Footer**: the input box is always full width; the chips wrap on narrow terminals, and the key-hint line is dropped under 20 rows.
+- **Long lists**: paths, the transcript and the crawl log show a window sized to the space, with a marker for what is above or below.
+
+Other fallbacks:
+
+- `NO_COLOR` turns all colour off. The wordmark gradient needs a truecolor terminal; elsewhere it is drawn in one colour.
+- Terminals that cannot draw Unicode (the legacy Windows console, the Linux virtual console) get ASCII symbols, borders and a text wordmark. Set `WEBIQUETTE_ASCII=1` to force that.
 
 ## What "allowed" means
 
@@ -106,7 +144,15 @@ src/
     spider.ts        frontier, worker pool, politeness, retries
     storage.ts       output folder, JSON and CSV writers
   state/machine.ts   reducer that drives screen transitions
-  ui/                one Ink component per screen
+  state/commands.ts  slash-command parser and Tab completion
+  ui/                one Ink component per screen, plus shared components
+    AppShell.tsx     the three-zone frame (header, content, pinned footer)
+    theme/           colours, symbols, wordmark constants in six sizes, gradient
+    layout.ts        breakpoints, footer height, wordmark and welcome planning
+    hooks.ts         useTerminalSize, useBreakpoint, useContentRows
+    mouse.tsx        click support
+    terminal.ts      restores the terminal on crashes and signals
+scripts/           render-logo.ts regenerates the wordmark constants with figlet; survey-fonts.ts lists candidates
 tests/               bun:test suites
 ```
 
