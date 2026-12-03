@@ -2,6 +2,8 @@
 
 A terminal UI web scraper that reads a site's `robots.txt` before it crawls, shows you what is allowed, and only fetches what you select. Built with TypeScript, Bun, React and Ink.
 
+![The Webiquette welcome screen: the wordmark, two info panels and the input box](docs/welcome.svg)
+
 ## Requirements
 
 - A recent [Bun](https://bun.sh) (developed and tested with 1.4.5)
@@ -153,6 +155,7 @@ src/
     mouse.tsx        click support
     terminal.ts      restores the terminal on crashes and signals
 scripts/           render-logo.ts regenerates the wordmark constants with figlet; survey-fonts.ts lists candidates
+                     screenshot.tsx redraws docs/welcome.svg from the real welcome screen
 tests/               bun:test suites
 ```
 
