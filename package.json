@@ -1,0 +1,32 @@
+{
+  "name": "webiquette",
+  "version": "0.1.0",
+  "description": "A polite terminal UI web scraper that reads robots.txt before it crawls.",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "webiquette": "src/index.tsx"
+  },
+  "scripts": {
+    "start": "bun run src/index.tsx",
+    "dev": "bun --watch run src/index.tsx",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "cheerio": "^1.2.0",
+    "domhandler": "^6.0.1",
+    "gradient-string": "^3.0.0",
+    "ink": "^8.0.0",
+    "react": "^19.3.1",
+    "string-width": "^9.0.0"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "@types/figlet": "^1.7.0",
+    "@types/react": "^19.3.3",
+    "figlet": "^1.13.0",
+    "ink-testing-library": "^4.0.0",
+    "typescript": "^7.0.2"
+  }
+}
