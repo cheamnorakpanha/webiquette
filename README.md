@@ -2,6 +2,8 @@
 
 A terminal UI web scraper that reads a site's `robots.txt` before it crawls, shows you what is allowed, and only fetches what you select. Built with TypeScript, Bun, React and Ink.
 
+![The Webiquette welcome screen: the wordmark, two info panels and the input box](docs/welcome.svg)
+
 ## Requirements
 
 - A recent [Bun](https://bun.sh) (developed and tested with 1.4.5)
@@ -82,7 +84,7 @@ Because the screen is restored on exit, Webiquette prints where the results were
 The layout fills the window and re-flows when you resize it:
 
 - **Welcome screen**: the wordmark, tagline and two info panels form one block, centred both ways in the space above the input box.
-- **Wordmark**: the largest of six pre-rendered sizes that fits, with at least 4 columns of margin and room for the rest of the block.
+- **Wordmark**: the largest of six pre-rendered sizes that fits (the two biggest are figlet's "Bloody", at normal and double size), with at least 4 columns of margin and room for the rest of the block.
 - **Welcome panels**: side by side from 80 columns, stacked below that, and never wider than 100 columns together. They are hidden under 24 rows; under 15 rows only the one-line wordmark is shown.
 - **Footer**: the input box is always full width; the chips wrap on narrow terminals, and the key-hint line is dropped under 20 rows.
 - **Long lists**: paths, the transcript and the crawl log show a window sized to the space, with a marker for what is above or below.
@@ -153,6 +155,7 @@ src/
     mouse.tsx        click support
     terminal.ts      restores the terminal on crashes and signals
 scripts/           render-logo.ts regenerates the wordmark constants with figlet; survey-fonts.ts lists candidates
+                     screenshot.tsx redraws docs/welcome.svg from the real welcome screen
 tests/               bun:test suites
 ```
 

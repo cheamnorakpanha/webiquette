@@ -96,7 +96,7 @@ describe('logo constants', () => {
   test('variants run from largest to smallest', () => {
     const areas = WORDMARK_SIZES.map((size) => WORDMARKS[size].width * WORDMARKS[size].height);
     expect(areas).toEqual([...areas].sort((a, b) => b - a));
-    expect(WORDMARKS.xxl.height).toBeGreaterThan(WORDMARKS.xl.height);
+    expect(WORDMARKS.xl.height).toBeGreaterThanOrEqual(8);
     expect(WORDMARKS.xs.height).toBe(1);
   });
 });
@@ -104,14 +104,16 @@ describe('logo constants', () => {
 describe('pickWordmark', () => {
   test('takes the largest variant that leaves 4 columns of margin', () => {
     expect(pickWordmark(200, 20, true)).toBe('xxl');
-    expect(pickWordmark(WORDMARKS.xxl.width + 4, 20, true)).toBe('xxl');
-    expect(pickWordmark(WORDMARKS.xl.width + 3, 20, true)).toBe('lg');
-    expect(pickWordmark(WORDMARKS.lg.width + 3, 20, true)).toBe('md');
+    expect(pickWordmark(WORDMARKS.xl.width + 4, 20, true)).toBe('xl');
+    // One column short of the big wordmark: the next one that fits this width is used.
+    expect(pickWordmark(WORDMARKS.xl.width + 3, 20, true)).toBe('md');
     expect(pickWordmark(WORDMARKS.md.width + 3, 20, true)).toBe('sm');
     expect(pickWordmark(WORDMARKS.sm.width + 3, 20, true)).toBe('xs');
   });
 
   test('steps down one size at a time as the height tightens', () => {
+    expect(pickWordmark(200, 20, true)).toBe('xxl');
+    expect(pickWordmark(200, 19, true)).toBe('xl');
     expect(pickWordmark(200, 13, true)).toBe('xl');
     expect(pickWordmark(200, 7, true)).toBe('lg');
     expect(pickWordmark(200, 5, true)).toBe('md');
@@ -177,7 +179,7 @@ describe('planWelcome', () => {
 
   test('under 24 rows the panels go; under 15 only the one-line wordmark is left', () => {
     expect(plan(160, 24).panels).toBe('columns');
-    expect(plan(160, 23)).toMatchObject({ panels: 'none', wordmark: 'xxl' });
+    expect(plan(160, 23)).toMatchObject({ panels: 'none', wordmark: 'xl' });
     expect(plan(160, 15)).toMatchObject({ panels: 'none', wordmark: 'lg' });
     expect(plan(160, 14)).toMatchObject({ panels: 'none', wordmark: 'xs' });
   });
@@ -342,7 +344,7 @@ describe('welcome hero', () => {
   });
 
   test('there is no header above the hero on the welcome screen, but other screens keep one', async () => {
-    const ui = await mount(120, 30);
+    const ui = await mount(120, 40);
     expect(ui.lines()[0]?.trim()).toBe('');
     await ui.type('/help\r');
     expect(ui.lines()[0]).toContain(WORDMARKS.xs.rows[0] ?? '');
