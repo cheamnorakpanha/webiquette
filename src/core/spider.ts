@@ -77,6 +77,7 @@ export class Spider {
   private failed = 0;
   private blocked = 0;
   private nextSlot = 0;
+  private slotQueue: Promise<void> = Promise.resolve();
   private startedAt = 0;
   private running: Promise<CrawlResult> | null = null;
 
@@ -317,10 +318,20 @@ export class Spider {
 
   /** Wait for this request's turn. Slots are `delayMs` apart across all workers. */
   private takeSlot(): Promise<boolean> {
-    const now = Date.now();
-    const at = Math.max(now, this.nextSlot);
-    this.nextSlot = at + this.opts.delayMs;
-    return this.sleep(at - now);
+    // Workers queue up here one at a time. The next slot is measured from when the previous
+    // request really started, not from when it was scheduled: otherwise a request that starts
+    // late (a busy event loop, a slow timer) would be followed too closely by the next one.
+    const turn = this.slotQueue.then(async () => {
+      // Timers may also fire a few milliseconds early, so wait until the time has truly come.
+      for (let remaining = this.nextSlot - Date.now(); remaining > 0; remaining = this.nextSlot - Date.now()) {
+        if (!(await this.sleep(remaining))) return false;
+      }
+      if (this.stopped) return false;
+      this.nextSlot = Date.now() + this.opts.delayMs;
+      return true;
+    });
+    this.slotQueue = turn.then(() => undefined);
+    return turn;
   }
 
   /** Resolves true after `ms`, or false as soon as the crawl is stopped. */
