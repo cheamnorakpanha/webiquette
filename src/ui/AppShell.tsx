@@ -75,6 +75,7 @@ export function settingsChips(settings: CrawlSettings) {
     { label: 'workers', value: settings.concurrency },
     { label: 'delay', value: formatDelay(settings.delayMs) },
     { label: 'csv', value: settings.csv ? 'on' : 'off', tint: settings.csv ? theme.success : theme.muted },
+    ...(settings.render ? [{ label: 'js', value: 'on', tint: theme.success }] : []),
   ];
 }
 

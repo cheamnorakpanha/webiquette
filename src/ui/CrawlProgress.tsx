@@ -118,7 +118,7 @@ export function CrawlProgress({ host, progress, recent, workers, recentRows, sto
           verbs={CRAWLING_VERBS}
           label={label}
           since={progress.startedAt}
-          hint={stopping ? 'ctrl+c again to quit without saving' : 'ctrl+c to stop and save'}
+          hint={stopping ? 'ctrl+c again to quit now' : 'ctrl+c to stop and save'}
           tint={stopping ? theme.warning : theme.primary}
         />
         <Clock since={progress.startedAt} fetched={fetched} />

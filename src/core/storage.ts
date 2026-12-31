@@ -1,4 +1,4 @@
-import { mkdir, stat, writeFile } from 'node:fs/promises';
+import { mkdir, rename, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { RobotsPolicy } from './robots';
@@ -16,6 +16,8 @@ export interface SaveRequest {
   csv: boolean;
   /** Defaults to the user's Downloads folder. */
   baseDir?: string | null;
+  /** Write into this existing folder instead of creating one under `baseDir`. */
+  dir?: string;
   now?: Date;
 }
 
@@ -24,6 +26,9 @@ export interface SavedOutput {
   jsonPath: string;
   csvPath: string | null;
   pageCount: number;
+  /** The crawl did not finish, and its journal was kept so it can be resumed. */
+  resumable?: boolean;
+  limitReached?: boolean;
 }
 
 /** `<home>/Downloads`, e.g. `C:\Users\<name>\Downloads` on Windows. */
@@ -92,15 +97,26 @@ export function toCsv(pages: PageResult[]): string {
   return `\uFEFF${[CSV_COLUMNS.join(','), ...rows].join('\r\n')}\r\n`;
 }
 
-/** Write results.json (and optionally results.csv) into a fresh `<domain>_<timestamp>` folder. */
+/** Create a fresh `<domain>_<timestamp>` folder. */
+export async function createOutputDir(host: string, baseDir?: string | null, now = new Date()): Promise<string> {
+  const base = baseDir ?? downloadsDir();
+  const name = outputFolderName(host, now);
+  let dir = join(base, name);
+  for (let n = 2; await exists(dir); n++) dir = join(base, `${name}-${n}`);
+  await mkdir(dir, { recursive: true });
+  return dir;
+}
+
+/** Replace a file in one step, so an interrupted write never leaves half of it. */
+async function writeWhole(path: string, text: string): Promise<void> {
+  await writeFile(`${path}.tmp`, text, 'utf8');
+  await rename(`${path}.tmp`, path);
+}
+
+/** Write results.json (and optionally results.csv), into a fresh folder unless `dir` is given. */
 export async function saveResults(request: SaveRequest): Promise<SavedOutput> {
   const { result, policy } = request;
-  const baseDir = request.baseDir ?? downloadsDir();
-  const name = outputFolderName(request.host, request.now ?? new Date());
-
-  let dir = join(baseDir, name);
-  for (let n = 2; await exists(dir); n++) dir = join(baseDir, `${name}-${n}`);
-  await mkdir(dir, { recursive: true });
+  const dir = request.dir ?? (await createOutputDir(request.host, request.baseDir, request.now));
 
   const document = {
     tool: 'webiquette',
@@ -133,12 +149,12 @@ export async function saveResults(request: SaveRequest): Promise<SavedOutput> {
   };
 
   const jsonPath = join(dir, 'results.json');
-  await writeFile(jsonPath, `${JSON.stringify(document, null, 2)}\n`, 'utf8');
+  await writeWhole(jsonPath, `${JSON.stringify(document, null, 2)}\n`);
 
   let csvPath: string | null = null;
   if (request.csv) {
     csvPath = join(dir, 'results.csv');
-    await writeFile(csvPath, toCsv(result.pages), 'utf8');
+    await writeWhole(csvPath, toCsv(result.pages));
   }
 
   return { dir, jsonPath, csvPath, pageCount: result.pages.length };

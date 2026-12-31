@@ -41,7 +41,7 @@ export type Action =
   | { type: 'INPUT_INVALID'; message: string }
   | { type: 'SUBMIT_URL'; target: Target }
   | { type: 'UPDATE_SETTINGS'; patch: Partial<CrawlSettings> }
-  | { type: 'ANALYSIS_DONE'; policy: RobotsPolicy; candidates: PathCandidate[] }
+  | { type: 'ANALYSIS_DONE'; target?: Target; policy: RobotsPolicy; candidates: PathCandidate[] }
   | { type: 'ANALYSIS_FAILED'; message: string }
   | { type: 'CANCEL_ANALYSIS' }
   | { type: 'CONTINUE' }
@@ -49,6 +49,7 @@ export type Action =
   | { type: 'START_CRAWL'; selected: string[]; settings: CrawlSettings }
   | { type: 'INTERRUPT' }
   | { type: 'CRAWL_DONE'; result: CrawlResult }
+  | { type: 'CRAWL_FAILED'; message: string }
   | { type: 'SAVED'; output: SavedOutput }
   | { type: 'SAVE_FAILED'; message: string }
   | { type: 'RESET' };
@@ -108,6 +109,8 @@ export function reducer(state: AppState, action: Action): AppState {
       return {
         ...state,
         screen: 'report',
+        // The site may have redirected us to another origin of its own, e.g. `www.`.
+        target: action.target ?? state.target,
         policy: action.policy,
         candidates: action.candidates,
         error: blockedError(action.policy, action.candidates),
@@ -153,6 +156,11 @@ export function reducer(state: AppState, action: Action): AppState {
     case 'CRAWL_DONE':
       if (state.screen !== 'crawling') return state;
       return { ...state, screen: 'saving', result: action.result };
+
+    case 'CRAWL_FAILED':
+      // Nothing was fetched: the output folder could not be created, for example.
+      if (state.screen !== 'crawling') return state;
+      return { ...state, screen: 'input', error: { kind: 'storage', message: action.message } };
 
     case 'SAVED':
       if (state.screen !== 'saving') return state;

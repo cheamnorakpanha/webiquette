@@ -55,8 +55,10 @@ export function settingsLines(settings: CrawlSettings): LogLine[] {
       ([name, setting]) => `${name.padEnd(10)}${String(settings[setting.field]).padEnd(8)}${setting.label}`,
     ),
     `${'csv'.padEnd(10)}${(settings.csv ? 'on' : 'off').padEnd(8)}Also export results.csv`,
+    `${'sitemap'.padEnd(10)}${(settings.sitemaps ? 'on' : 'off').padEnd(8)}Also crawl pages listed in sitemaps`,
+    `${'render'.padEnd(10)}${(settings.render ? 'on' : 'off').padEnd(8)}Run JavaScript on each page`,
     '',
-    'Change one with /set <name> <number> or /csv on|off.',
+    'Change one with /set <name> <number> or /csv, /sitemap, /render on|off.',
   ]);
 }
 

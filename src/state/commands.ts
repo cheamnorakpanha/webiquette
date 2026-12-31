@@ -44,10 +44,18 @@ export const COMMANDS: CommandInfo[] = [
   { name: '/settings', usage: '/settings', description: 'Show the current crawl settings' },
   { name: '/set', usage: '/set <name> <number>', description: `Change a setting: ${Object.keys(NUMERIC_SETTINGS).join(', ')}`, args: Object.keys(NUMERIC_SETTINGS), needsArgs: true },
   { name: '/csv', usage: '/csv [on|off]', description: 'Also export results.csv', args: ['on', 'off'] },
+  { name: '/sitemap', usage: '/sitemap [on|off]', description: "Also crawl pages listed in the site's sitemaps", args: ['on', 'off'] },
+  { name: '/render', usage: '/render [on|off]', description: 'Run JavaScript on each page (needs Chrome, Edge or Chromium)', args: ['on', 'off'] },
   { name: '/about', usage: '/about', description: 'What Webiquette is and how it behaves' },
   { name: '/clear', usage: '/clear', description: 'Clear the screen' },
   { name: '/quit', usage: '/quit', description: 'Leave Webiquette' },
 ];
+
+const SWITCHES = {
+  '/csv': { field: 'csv', label: 'CSV export' },
+  '/sitemap': { field: 'sitemaps', label: 'Reading sitemaps' },
+  '/render': { field: 'render', label: 'Running JavaScript' },
+} as const;
 
 const ALIASES: Record<string, string> = { '/exit': '/quit', '/q': '/quit', '/?': '/help', '/crawl': '/scrape', '/cls': '/clear' };
 
@@ -77,13 +85,16 @@ export function parseCommand(line: string, settings: CrawlSettings): Command {
       return url ? { kind: 'scrape', url } : { kind: 'error', message: 'Usage: /scrape <url>' };
     }
 
-    case '/csv': {
+    case '/csv':
+    case '/sitemap':
+    case '/render': {
+      const { field, label } = SWITCHES[name];
       const value = args[0]?.toLowerCase();
       if (value !== undefined && value !== 'on' && value !== 'off') {
-        return { kind: 'error', message: 'Usage: /csv [on|off]' };
+        return { kind: 'error', message: `Usage: ${name} [on|off]` };
       }
-      const csv = value === undefined ? !settings.csv : value === 'on';
-      return { kind: 'set', patch: { csv }, message: `CSV export is ${csv ? 'on' : 'off'}` };
+      const on = value === undefined ? !settings[field] : value === 'on';
+      return { kind: 'set', patch: { [field]: on }, message: `${label} is ${on ? 'on' : 'off'}` };
     }
 
     case '/set': {

@@ -1,3 +1,5 @@
+import { normalizeUrl } from './url';
+
 /** The subset of `fetch` the engine uses; lets tests inject a fake network. */
 export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
 
@@ -33,9 +35,15 @@ export async function readTextCapped(res: Response, maxBytes: number): Promise<s
     decoder = new TextDecoder();
   }
 
-  const reader = res.body?.getReader();
-  if (!reader) return '';
+  return res.body ? readStreamCapped(res.body, maxBytes, decoder) : '';
+}
 
+export async function readStreamCapped(
+  body: ReadableStream<Uint8Array>,
+  maxBytes: number,
+  decoder: TextDecoder,
+): Promise<string> {
+  const reader = body.getReader();
   let out = '';
   let bytes = 0;
   for (;;) {
@@ -49,6 +57,45 @@ export async function readTextCapped(res: Response, maxBytes: number): Promise<s
     }
   }
   return out + decoder.decode();
+}
+
+export interface CheckedFetchOptions {
+  fetchImpl: FetchLike;
+  headers: Record<string, string>;
+  /** Per request. */
+  timeoutMs: number;
+  signal?: AbortSignal;
+  /** Asked before every request, including each redirect target. */
+  mayFetch: (url: string) => Promise<boolean>;
+}
+
+const MAX_REDIRECTS = 5;
+
+/**
+ * GET a URL, following redirects by hand so that no hop is requested before
+ * `mayFetch` agrees. `res` is null when a hop was refused or there were too
+ * many; `url` is then the address that was not fetched.
+ */
+export async function fetchChecked(
+  startUrl: string,
+  options: CheckedFetchOptions,
+): Promise<{ res: Response | null; url: string }> {
+  let url = startUrl;
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    if (!(await options.mayFetch(url))) return { res: null, url };
+    const timeout = AbortSignal.timeout(options.timeoutMs);
+    const res = await options.fetchImpl(url, {
+      headers: options.headers,
+      redirect: 'manual',
+      signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout,
+    });
+    const location = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null;
+    const target = location ? normalizeUrl(location, url) : null;
+    if (!target) return { res, url };
+    await discardBody(res);
+    url = target;
+  }
+  return { res: null, url };
 }
 
 /** Release a response we are not going to read. */

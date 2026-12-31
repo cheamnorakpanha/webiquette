@@ -1,6 +1,10 @@
-import { extractPage } from './extractor';
+import { PRODUCT_TOKEN } from '../config';
+import { readPage, type Extraction } from './extractor';
 import { describeError, discardBody, isHtmlContentType, readTextCapped, type FetchLike } from './http';
-import { isAllowed, matchesPattern, type RobotsPolicy } from './robots';
+import { RobotsCache } from './origins';
+import type { PageRenderer } from './render';
+import { effectiveDelayMs, isAllowed, matchesPattern, type RobotsPolicy } from './robots';
+import { readSitemaps } from './sitemap';
 import type { CrawlProgress, CrawlResult, ExtractedPage, PageResult } from './types';
 import { hasSkippableExtension, isSameSite, normalizeUrl, robotsPath, urlKey } from './url';
 
@@ -11,6 +15,7 @@ export interface SpiderOptions {
   scope: string[];
   /** Host of the site being crawled; links to other hosts are never followed. */
   siteHost: string;
+  /** Rules of the main origin. Other origins of the site (`www.`, http) are read when first needed. */
   policy: RobotsPolicy;
   userAgent: string;
   concurrency: number;
@@ -24,10 +29,19 @@ export interface SpiderOptions {
   backoffBaseMs?: number;
   fetchImpl?: FetchLike;
   onProgress?: (progress: CrawlProgress) => void;
-  onPage?: (page: PageResult) => void;
+  /** Also queue the pages listed in the site's sitemaps, after the linked ones. */
+  sitemaps?: boolean;
+  /** Runs each page's JavaScript before it is read. */
+  renderer?: PageRenderer;
+  /** Wait one delay before the first request, because the site was contacted just now. */
+  delayFirst?: boolean;
+  /** Pages and queue of an earlier, unfinished crawl to carry on with. */
+  resume?: { pages: PageResult[]; queued: FrontierItem[] };
+  /** Each finished page, with the URLs it added to the queue. */
+  onPage?: (page: PageResult, queued: FrontierItem[]) => void;
 }
 
-interface FrontierItem {
+export interface FrontierItem {
   url: string;
   depth: number;
   /** Seeds (and their redirects) are exempt from the scope check. */
@@ -35,7 +49,7 @@ interface FrontierItem {
 }
 
 type Attempt =
-  | { kind: 'page'; page: PageResult }
+  | { kind: 'page'; page: PageResult; queued?: FrontierItem[] }
   | { kind: 'retry'; status: number | null; error: string; retryAfterMs: number }
   | { kind: 'aborted' };
 
@@ -67,7 +81,14 @@ export class Spider {
   private readonly opts: SpiderOptions;
   private readonly fetchImpl: FetchLike;
   private readonly frontier: FrontierItem[] = [];
+  /** URLs known only from a sitemap; used when no linked page is waiting. */
+  private readonly listed: FrontierItem[] = [];
   private readonly seen = new Set<string>();
+  /** Exact URLs already queued or fetched, to end redirect loops between spellings of one page. */
+  private readonly exact = new Set<string>();
+  private readonly robots: RobotsCache;
+  private delayMs: number;
+  private readingSitemaps = false;
   private readonly inFlight = new Set<string>();
   private readonly pages: PageResult[] = [];
   private readonly abort = new AbortController();
@@ -84,6 +105,15 @@ export class Spider {
   constructor(options: SpiderOptions) {
     this.opts = options;
     this.fetchImpl = options.fetchImpl ?? fetch;
+    this.delayMs = options.delayMs;
+    this.robots = new RobotsCache({
+      userAgent: options.userAgent,
+      productToken: PRODUCT_TOKEN,
+      timeoutMs: options.timeoutMs,
+      fetchImpl: this.fetchImpl,
+      signal: this.abort.signal,
+    });
+    this.robots.add(new URL(options.policy.robotsUrl).origin, options.policy);
   }
 
   /** Stop as soon as possible. Safe to call more than once. */
@@ -100,7 +130,7 @@ export class Spider {
 
   snapshot(): CrawlProgress {
     return {
-      queued: this.frontier.length,
+      queued: this.queued,
       inProgress: this.inFlight.size,
       done: this.done,
       failed: this.failed,
@@ -111,54 +141,134 @@ export class Spider {
     };
   }
 
+  private get queued(): number {
+    return this.frontier.length + this.listed.length;
+  }
+
   private get stopped(): boolean {
     return this.abort.signal.aborted;
   }
 
   private async crawl(): Promise<CrawlResult> {
     this.startedAt = Date.now();
+    if (this.opts.delayFirst) this.nextSlot = Date.now() + this.delayMs;
+    if (this.opts.resume) this.restore(this.opts.resume);
     for (const seed of this.opts.seeds) this.enqueue(seed, 0, true);
     this.emit();
 
+    const sitemapsDone = new AbortController();
+    const sitemaps = this.queueSitemaps(sitemapsDone.signal);
+
     const workers = Array.from({ length: Math.max(1, this.opts.concurrency) }, () => this.worker());
     await Promise.all(workers);
+    sitemapsDone.abort();
+    await sitemaps;
 
     return {
       pages: this.pages,
       stats: this.snapshot(),
       aborted: this.stopped,
-      limitReached: this.started >= this.opts.maxPages && this.frontier.length > 0,
+      limitReached: this.started >= this.opts.maxPages && this.queued > 0,
       startedAt: this.startedAt,
       finishedAt: Date.now(),
     };
+  }
+
+  /** Pick up where an earlier crawl stopped: its pages count, and what it queued but never fetched is queued again. */
+  private restore({ pages, queued }: { pages: PageResult[]; queued: FrontierItem[] }): void {
+    for (const page of pages) {
+      this.pages.push(page);
+      this.exact.add(page.url);
+      this.seen.add(urlKey(page.url));
+      if (page.ok) this.done++;
+      else this.failed++;
+    }
+    this.started = pages.length;
+    for (const item of queued) {
+      if (this.exact.has(item.url)) continue;
+      this.exact.add(item.url);
+      this.seen.add(urlKey(item.url));
+      this.frontier.push(item);
+    }
+  }
+
+  private async queueSitemaps(done: AbortSignal): Promise<void> {
+    // A sitemap page counts as one hop from the start, so depth 0 still means the seeds only.
+    const files = this.opts.policy.sitemaps.filter((url) => URL.canParse(url));
+    if (!this.opts.sitemaps || this.opts.maxDepth < 1 || files.length === 0) return;
+    this.readingSitemaps = true;
+    const signal = AbortSignal.any([this.abort.signal, done]);
+    try {
+      await readSitemaps(
+        files,
+        {
+          userAgent: this.opts.userAgent,
+          timeoutMs: this.opts.timeoutMs,
+          fetchImpl: this.fetchImpl,
+          signal,
+          mayFetch: async (url) =>
+            isSameSite(url, this.opts.siteHost) &&
+            isAllowed(await this.policyFor(url), url) &&
+            !signal.aborted &&
+            (await this.takeSlot()) &&
+            !signal.aborted,
+        },
+        (urls) => {
+          for (const url of urls) this.enqueue(url, 1, false, this.listed);
+          this.emit();
+          this.wake();
+        },
+      );
+    } finally {
+      this.readingSitemaps = false;
+      this.wake();
+    }
+  }
+
+  /** The rules for this URL's own origin, reading its robots.txt in turn when it is new. */
+  private async policyFor(url: string): Promise<RobotsPolicy> {
+    const known = this.robots.known(url);
+    if (known) return known;
+    await this.takeSlot();
+    const policy = await this.robots.get(url);
+    this.delayMs = Math.max(this.delayMs, effectiveDelayMs(policy, 0));
+    return policy;
   }
 
   private async worker(): Promise<void> {
     while (!this.stopped) {
       if (this.started >= this.opts.maxPages) break;
 
-      const item = this.frontier.shift();
+      const item = this.frontier.shift() ?? this.listed.shift();
       if (!item) {
-        // Nothing queued: finished unless another worker may still add links.
-        if (this.inFlight.size === 0) break;
+        // Nothing queued: finished unless another worker or a sitemap may still add links.
+        if (this.inFlight.size === 0 && !this.readingSitemaps) break;
         await this.waitForWork();
         continue;
       }
 
-      // Re-check robots immediately before fetching, whatever enqueued the URL.
-      if (!isAllowed(this.opts.policy, item.url)) {
-        this.blocked++;
-        this.emit();
-        continue;
-      }
-
+      // Claimed before the check: it may have to wait for another origin's robots.txt.
       this.started++;
       this.inFlight.add(item.url);
       this.emit();
 
+      // Re-check robots immediately before fetching, whatever enqueued the URL.
+      const policy = await this.policyFor(item.url);
+      if (!this.stopped && !isAllowed(policy, item.url)) {
+        this.started--;
+        this.inFlight.delete(item.url);
+        this.blocked++;
+        this.emit();
+        this.wake();
+        continue;
+      }
+
       let page: PageResult | null;
+      let queued: FrontierItem[] = [];
       try {
-        page = await this.process(item);
+        const outcome = await this.process(item);
+        page = outcome?.page ?? null;
+        queued = outcome?.queued ?? [];
       } catch (err) {
         page = this.stopped ? null : this.failure(item, null, describeError(err), 1, Date.now());
       }
@@ -168,7 +278,7 @@ export class Spider {
         this.pages.push(page);
         if (page.ok) this.done++;
         else this.failed++;
-        this.opts.onPage?.(page);
+        this.opts.onPage?.(page, queued);
       } else {
         // Interrupted mid-request: it was never fetched, so it goes back in the queue.
         this.started--;
@@ -181,7 +291,7 @@ export class Spider {
   }
 
   /** Fetch one URL with retries. Returns null when the crawl was stopped meanwhile. */
-  private async process(item: FrontierItem): Promise<PageResult | null> {
+  private async process(item: FrontierItem): Promise<{ page: PageResult; queued?: FrontierItem[] } | null> {
     const t0 = Date.now();
     const base = this.opts.backoffBaseMs ?? 1000;
 
@@ -190,11 +300,11 @@ export class Spider {
 
       const result = await this.attempt(item, attempt, t0);
       if (result.kind === 'aborted') return null;
-      if (result.kind === 'page') return result.page;
+      if (result.kind === 'page') return result;
 
       if (attempt > this.opts.maxRetries) {
         const tries = attempt === 1 ? '1 attempt' : `${attempt} attempts`;
-        return this.failure(item, result.status, `${result.error} (gave up after ${tries})`, attempt, t0);
+        return { page: this.failure(item, result.status, `${result.error} (gave up after ${tries})`, attempt, t0) };
       }
 
       const backoff = Math.min(base * 2 ** (attempt - 1), MAX_BACKOFF_MS);
@@ -253,8 +363,12 @@ export class Spider {
       if (!target) {
         return { kind: 'page', page: { ...EMPTY, ...common, ok: false, error: `HTTP ${status} without a usable Location` } };
       }
-      this.enqueue(target, item.depth, item.seed);
-      return { kind: 'page', page: { ...EMPTY, ...common, ok: true, redirectedTo: target, note: 'Redirect' } };
+      const next = this.enqueueRedirect(target, item);
+      return {
+        kind: 'page',
+        page: { ...EMPTY, ...common, ok: true, redirectedTo: target, note: 'Redirect' },
+        queued: next ? [next] : [],
+      };
     }
 
     if (status < 200 || status >= 400) {
@@ -266,17 +380,35 @@ export class Spider {
       return { kind: 'page', page: { ...EMPTY, ...common, ok: true, note } };
     }
 
-    let extracted: ExtractedPage;
+    const robotsTag = res.headers.get('x-robots-tag');
+    let extracted: Extraction;
+    let note: string | undefined;
     try {
-      extracted = extractPage(html, item.url);
+      extracted = readPage(html, item.url, robotsTag);
+      if (this.opts.renderer && !extracted.noindex) {
+        try {
+          const rendered = await this.opts.renderer.render(item.url, html, this.abort.signal);
+          extracted = readPage(rendered, item.url, robotsTag);
+        } catch (err) {
+          if (this.stopped) return { kind: 'aborted' };
+          note = `JavaScript could not be run (${describeError(err)}); used the plain HTML`;
+        }
+      }
     } catch (err) {
       return { kind: 'page', page: { ...EMPTY, ...common, ok: false, error: `Could not parse HTML: ${describeError(err)}` } };
     }
 
+    const queued: FrontierItem[] = [];
     if (item.depth < this.opts.maxDepth) {
-      for (const link of extracted.links) this.enqueue(link, item.depth + 1, false);
+      for (const link of extracted.follow) {
+        const added = this.enqueue(link, item.depth + 1, false);
+        if (added) queued.push(added);
+      }
     }
-    return { kind: 'page', page: { ...extracted, ...common, ok: true } };
+    if (extracted.noindex) {
+      return { kind: 'page', page: { ...EMPTY, ...common, ok: true, note: 'noindex: the page asks not to be kept' }, queued };
+    }
+    return { kind: 'page', page: { ...extracted.page, ...common, ok: true, ...(note ? { note } : {}) }, queued };
   }
 
   private failure(item: FrontierItem, status: number | null, error: string, attempts: number, t0: number): PageResult {
@@ -299,21 +431,42 @@ export class Spider {
     return this.opts.scope.some((pattern) => matchesPattern(pattern, path));
   }
 
-  private enqueue(rawUrl: string, depth: number, seed: boolean): void {
+  /**
+   * Queue where a redirect points. `/docs` and `/docs/`, http and https, and
+   * `www.` and not count as one page, so a redirect between them has to get
+   * past the visited set: the first spelling had no content.
+   */
+  private enqueueRedirect(target: string, from: FrontierItem): FrontierItem | null {
+    if (urlKey(target) !== urlKey(from.url)) return this.enqueue(target, from.depth, from.seed);
+    if (this.exact.has(target) || !isSameSite(target, this.opts.siteHost)) return null;
+    this.exact.add(target);
+    const item = { url: target, depth: from.depth, seed: from.seed };
+    // The same page, so it keeps its place in line. Its origin's rules are checked before it is fetched.
+    this.frontier.unshift(item);
+    return item;
+  }
+
+  /** Queue a URL unless it is off-site, out of scope, already seen or disallowed. Returns what was queued. */
+  private enqueue(rawUrl: string, depth: number, seed: boolean, queue = this.frontier): FrontierItem | null {
     const url = normalizeUrl(rawUrl);
-    if (!url || !isSameSite(url, this.opts.siteHost)) return;
+    if (!url || !isSameSite(url, this.opts.siteHost)) return null;
 
     const key = urlKey(url);
-    if (this.seen.has(key)) return;
-    if (!seed && (hasSkippableExtension(url) || !this.inScope(url))) return;
-    if (this.frontier.length >= MAX_FRONTIER) return;
+    if (this.seen.has(key)) return null;
+    if (!seed && (hasSkippableExtension(url) || !this.inScope(url))) return null;
+    if (queue.length >= MAX_FRONTIER) return null;
 
     this.seen.add(key);
-    if (!isAllowed(this.opts.policy, url)) {
+    this.exact.add(url);
+    // An origin whose robots.txt is still unread is checked right before the fetch.
+    const policy = this.robots.known(url);
+    if (policy && !isAllowed(policy, url)) {
       this.blocked++;
-      return;
+      return null;
     }
-    this.frontier.push({ url, depth, seed });
+    const item = { url, depth, seed };
+    queue.push(item);
+    return item;
   }
 
   /** Wait for this request's turn. Slots are `delayMs` apart across all workers. */
@@ -327,7 +480,7 @@ export class Spider {
         if (!(await this.sleep(remaining))) return false;
       }
       if (this.stopped) return false;
-      this.nextSlot = Date.now() + this.opts.delayMs;
+      this.nextSlot = Date.now() + this.delayMs;
       return true;
     });
     this.slotQueue = turn.then(() => undefined);

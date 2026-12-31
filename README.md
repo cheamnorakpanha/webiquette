@@ -7,7 +7,8 @@ A terminal UI web scraper that reads a site's `robots.txt` before it crawls, sho
 ## Requirements
 
 - A recent [Bun](https://bun.sh) (developed and tested with 1.4.5)
-- A real terminal (the app is interactive and needs a TTY)
+- A real terminal for the interactive app (scripts can use `--headless`)
+- Optional: Chrome, Edge or Chromium, only for `--render`
 
 ## Setup
 
@@ -24,6 +25,26 @@ webiquette https://example.com --depth 2 --max-pages 50 --csv
 ```
 
 `bun link` points the command at this folder, so code changes take effect immediately. It installs into Bun's global bin folder (`~/.bun/bin`), which must be on your `PATH` together with `bun` itself. Without linking, `bun run start` from the project folder does the same thing. To remove the command, run `bun unlink` here.
+
+## Without the UI
+
+`--headless` crawls without the full-screen app, for scripts, scheduled jobs and CI:
+
+```sh
+webiquette https://example.com --headless --path /blog --path /docs --max-pages 200
+```
+
+Without `--path` it crawls the path of the URL, or the whole site for a bare domain. Progress goes to stderr; the output folder is the only thing on stdout. The exit code is 0 when pages were saved, 1 when the site could not be crawled or no page could be read, 2 for wrong options and 130 when interrupted.
+
+## Resuming a crawl
+
+Every finished page is appended to `crawl.jsonl` in the output folder right away, so a crash loses nothing that was already saved. The file is removed when a crawl completes. If a crawl crashed, was stopped, or hit the page limit, carry on with:
+
+```sh
+webiquette --resume "<output folder>" --max-pages 500
+```
+
+It runs without the UI, reads robots.txt again, keeps the original URL, paths, depth and settings unless you override them, and does not crawl saved pages again. Pages that failed for a temporary reason (no answer, 429, 5xx) are retried.
 
 ## How it works
 
@@ -43,6 +64,8 @@ Webiquette runs full-screen, like `vim` or `htop`, and gives your terminal back 
 | `/settings` | Show the current crawl settings |
 | `/set <name> <number>` | Change `depth`, `pages`, `workers`, `delay`, `timeout` or `retries` |
 | `/csv [on\|off]` | Also export `results.csv` |
+| `/sitemap [on\|off]` | Also crawl pages listed in the site's sitemaps |
+| `/render [on\|off]` | Run each page's JavaScript before reading it |
 | `/help`, `/about`, `/clear`, `/quit` | Help, background, clear the screen, leave |
 
 ### Keys
@@ -53,7 +76,7 @@ Webiquette runs full-screen, like `vim` or `htop`, and gives your terminal back 
 | Reading robots.txt | `ctrl+b` cancel |
 | robots.txt | `enter` continue, `b` back, `q` quit |
 | Select | `↑`/`↓` move, `space` toggle, `a` all, `n` none, `d`/`D` depth −/+, `p`/`P` max pages −/+, `c` CSV on/off, `enter` start, `b` back |
-| Crawl | `ctrl+c` stop and save what was collected (press again to quit without saving) |
+| Crawl | `ctrl+c` stop and save what was collected (press again to quit at once) |
 | Results | `n` new crawl, `q` quit |
 
 ### Options
@@ -67,6 +90,11 @@ Webiquette runs full-screen, like `vim` or `htop`, and gives your terminal back 
 | `--timeout <ms>` | 15000 | Per-request timeout |
 | `--retries <n>` | 3 | Retries on 429, 5xx and network errors |
 | `--csv` | off | Also write `results.csv` |
+| `--no-sitemap` | off | Do not look for pages in the site's sitemaps |
+| `--render` | off | Run each page's JavaScript in an installed browser; `WEBIQUETTE_BROWSER` sets its path |
+| `--headless` | off | Crawl without the UI |
+| `--path <path>` | | With `--headless`: a path to crawl; repeat for more |
+| `--resume <folder>` | | Continue an unfinished crawl |
 | `--no-mouse` | off | Keyboard only: do not listen for mouse clicks |
 | `-o, --out <dir>` | `~/Downloads` | Base output directory |
 | `--user-agent <ua>` | `Webiquette/<version> (...)` | User-Agent header; `WEBIQUETTE_UA` also works |
@@ -101,16 +129,25 @@ Other fallbacks:
 - **No robots.txt (4xx)**: everything is treated as allowed, and the app says so.
 - **robots.txt errors (429 or 5xx)**: everything is treated as disallowed, and the crawl is blocked.
 - **Selectable paths**: the whole site (`/`), each explicit `Allow:` rule, the path of the URL you pasted, and the top-level sections linked from the start page.
+- **Each origin has its own rules**: `www.example.com` and `example.com`, or http and https, are checked against their own robots.txt. If the start page redirects to another origin of the site, that origin's rules are the ones shown.
+- **Page directives**: `noindex` (meta tag or `X-Robots-Tag`) means the page is listed without its content. `nofollow`, on the page or on a link, means those links are not followed.
 - **Scope**: only links under a selected path are followed, and every URL, including redirect targets, is checked against the rules again right before it is fetched.
 
 ## Crawl behaviour
 
 - Breadth-first frontier with a visited set. `http`/`https`, `www.` and a trailing slash do not create duplicates; tracking parameters such as `utm_*` are removed.
-- Same site only. `www.example.com` and `example.com` count as one site; other subdomains do not.
+- Same site only. `www.example.com` and `example.com` count as one site; other subdomains and other ports do not.
+- Pages listed in the sitemaps named by robots.txt (indexes and `.gz` included) are crawled after the linked ones, within the same rules, paths and page limit. They count as one hop, so `--depth 0` ignores them.
 - Requests to the host are spaced by the delay across all workers, so concurrency never exceeds the politeness budget.
 - 429 and 5xx responses, timeouts and network errors are retried with exponential backoff; `Retry-After` is honored. Other 4xx responses are recorded as failed without a retry.
 - Non-HTML responses are recorded with their content type and not parsed. Links to obvious assets (images, PDFs, archives) are not followed.
-- Pages are fetched as plain HTML. JavaScript is not executed, so content rendered client-side is not captured.
+- Pages are read as plain HTML unless you turn on `--render`.
+
+### JavaScript pages
+
+`--render` runs each page in a headless Chrome, Edge or Chromium that is already installed. The browser has no network access of its own: Webiquette fetches what the page asks for, with its own User-Agent and after checking robots.txt. Only scripts and data requests are fetched, only with GET, and each script once per crawl. Pages get up to 10 seconds to settle. If a page's JavaScript fails, its plain HTML is used and the result says so.
+
+These extra requests are not spaced by the delay, so rendering is heavier on a site. Leave it off when the plain HTML has what you need. The path list is built from the plain HTML, so for a site rendered entirely in the browser choose `/`.
 
 ## Output
 
@@ -138,12 +175,19 @@ Other fallbacks:
 src/
   index.tsx          CLI entry
   config.ts          defaults and flag parsing
+  headless.ts        the crawl without the UI
   core/              engine, no UI imports
     url.ts           input validation, URL normalization, dedupe keys
     robots.ts        robots.txt parser, matcher and fetcher
-    sections.ts      builds the list of selectable paths
+    origins.ts       robots.txt rules per origin
+    directives.ts    noindex and nofollow
+    sections.ts      looks at the start page and builds the list of selectable paths
+    sitemap.ts       sitemap reader
     extractor.ts     title, description, headings, main text, links
     spider.ts        frontier, worker pool, politeness, retries
+    render.ts        runs JavaScript in an installed browser
+    crawl.ts         one crawl from start to saved files, shared by the UI and headless mode
+    journal.ts       crash-safe log used to resume a crawl
     storage.ts       output folder, JSON and CSV writers
   state/machine.ts   reducer that drives screen transitions
   state/commands.ts  slash-command parser and Tab completion
@@ -168,3 +212,7 @@ bun test            # unit and UI tests
 bun run typecheck   # strict TypeScript
 bun run dev         # restart on file changes
 ```
+
+## License
+
+[MIT](LICENSE)

@@ -1,11 +1,12 @@
 import { useApp, useInput, useStdout } from 'ink';
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
-import { PRODUCT_TOKEN, type AppConfig, type CrawlSettings } from '../config';
+import type { AppConfig, CrawlSettings } from '../config';
+import { openCrawl, type Crawl } from '../core/crawl';
 import { describeError, type FetchLike } from '../core/http';
-import { disallowedPatterns, effectiveDelayMs, fetchRobots, type RobotsPolicy } from '../core/robots';
-import { buildCandidates, discoverLinks, seedsFor } from '../core/sections';
-import { Spider } from '../core/spider';
-import { saveResults, type SavedOutput } from '../core/storage';
+import { disallowedPatterns, effectiveDelayMs, type RobotsPolicy } from '../core/robots';
+import { findBrowser, NO_BROWSER } from '../core/render';
+import { analyzeSite, seedsFor } from '../core/sections';
+import type { SavedOutput } from '../core/storage';
 import type { CrawlProgress as Progress, PageResult } from '../core/types';
 import { parseInputUrl } from '../core/url';
 import { parseCommand } from '../state/commands';
@@ -87,7 +88,7 @@ function Main({ config, fetchImpl, onExitCode, onSaved }: Props) {
 
   const stateRef = useRef(state);
   stateRef.current = state;
-  const spiderRef = useRef<Spider | null>(null);
+  const crawlRef = useRef<Crawl | null>(null);
 
   const print = useCallback((lines: LogLine[]) => {
     setLog((current) => [...current, ...lines].slice(-MAX_LOG_LINES));
@@ -109,10 +110,10 @@ function Main({ config, fetchImpl, onExitCode, onSaved }: Props) {
     const busy = current.screen === 'crawling' || current.screen === 'saving';
     if (busy && !current.interrupted) {
       dispatch({ type: 'INTERRUPT' });
-      spiderRef.current?.stop();
+      crawlRef.current?.stop();
       return;
     }
-    spiderRef.current?.stop();
+    crawlRef.current?.stop();
     quit(EXIT_INTERRUPTED);
   }, [quit]);
 
@@ -145,12 +146,10 @@ function Main({ config, fetchImpl, onExitCode, onSaved }: Props) {
 
     void (async () => {
       try {
-        const policy = await fetchRobots(target.origin, { ...net, productToken: PRODUCT_TOKEN });
-        const links = policy.status === 'unavailable' ? [] : await discoverLinks(target, policy, net);
+        const { target: final, policy, candidates } = await analyzeSite(target, net);
         if (controller.signal.aborted) return;
-        const candidates = buildCandidates(target, policy, links);
-        print(robotsAction(target.host, policy, candidates.length, effectiveDelayMs(policy, state.settings.delayMs)));
-        dispatch({ type: 'ANALYSIS_DONE', policy, candidates });
+        print(robotsAction(final.host, policy, candidates.length, effectiveDelayMs(policy, state.settings.delayMs)));
+        dispatch({ type: 'ANALYSIS_DONE', target: final, policy, candidates });
       } catch (err) {
         if (!controller.signal.aborted) dispatch({ type: 'ANALYSIS_FAILED', message: describeError(err) });
       }
@@ -170,18 +169,15 @@ function Main({ config, fetchImpl, onExitCode, onSaved }: Props) {
     setProgress(null);
     setRecent([]);
 
-    const spider = new Spider({
-      seeds: seedsFor(state.candidates, state.selected),
-      scope: state.selected,
-      siteHost: target.host,
+    crawlRef.current = null;
+    let cancelled = false;
+    const opening = openCrawl({
+      target,
       policy,
-      userAgent: settings.userAgent,
-      concurrency: settings.concurrency,
-      maxDepth: settings.maxDepth,
-      maxPages: settings.maxPages,
-      delayMs: effectiveDelayMs(policy, settings.delayMs),
-      timeoutMs: settings.timeoutMs,
-      maxRetries: settings.maxRetries,
+      scope: state.selected,
+      seeds: seedsFor(state.candidates, state.selected),
+      settings,
+      outputBaseDir: config.outputBaseDir,
       fetchImpl,
       onProgress: (snapshot) => {
         latest = snapshot;
@@ -190,7 +186,6 @@ function Main({ config, fetchImpl, onExitCode, onSaved }: Props) {
         tail = [...tail, page].slice(-RECENT_COUNT);
       },
     });
-    spiderRef.current = spider;
 
     // Only touch React state when something changed, so an idle tick re-renders nothing.
     // The clock and the spinners tick inside their own small components.
@@ -208,31 +203,32 @@ function Main({ config, fetchImpl, onExitCode, onSaved }: Props) {
     };
     const timer = setInterval(refresh, REFRESH_MS);
 
-    void spider.run().then((result) => {
-      refresh();
-      dispatch({ type: 'CRAWL_DONE', result });
-    });
+    void (async () => {
+      try {
+        const crawl = await opening;
+        crawlRef.current = crawl;
+        // Stopped while the output folder was being created.
+        if (cancelled || stateRef.current.interrupted) crawl.stop();
+        const result = await crawl.run();
+        refresh();
+        dispatch({ type: 'CRAWL_DONE', result });
+      } catch (err) {
+        dispatch({ type: 'CRAWL_FAILED', message: describeError(err) });
+      }
+    })();
 
     return () => {
       clearInterval(timer);
-      spider.stop();
+      cancelled = true;
+      crawlRef.current?.stop();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.screen]);
 
   // saving: write whatever the crawl produced, complete or partial.
   useEffect(() => {
-    if (state.screen !== 'saving' || !state.result || !state.target || !state.policy) return;
-    saveResults({
-      host: state.target.host,
-      startUrl: state.target.url,
-      result: state.result,
-      scope: state.selected,
-      settings: { ...state.settings, effectiveDelayMs: effectiveDelayMs(state.policy, state.settings.delayMs) },
-      policy: state.policy,
-      csv: state.settings.csv,
-      baseDir: config.outputBaseDir,
-    }).then(
+    if (state.screen !== 'saving' || !state.result || !crawlRef.current) return;
+    crawlRef.current.save(state.result).then(
       (output) => dispatch({ type: 'SAVED', output }),
       (err: unknown) => dispatch({ type: 'SAVE_FAILED', message: describeError(err) }),
     );
@@ -249,7 +245,11 @@ function Main({ config, fetchImpl, onExitCode, onSaved }: Props) {
   // Problems with the URL or the network belong in the transcript, like any command output.
   useEffect(() => {
     if (state.screen !== 'input' || !state.error) return;
-    const title = state.error.kind === 'network' ? 'Could not read the site' : 'That is not a usable URL';
+    const titles: Partial<Record<typeof state.error.kind, string>> = {
+      network: 'Could not read the site',
+      storage: 'The crawl could not start',
+    };
+    const title = titles[state.error.kind] ?? 'That is not a usable URL';
     print(action('error', title, [state.error.message]));
   }, [state.screen, state.error, print]);
 
@@ -290,6 +290,7 @@ function Main({ config, fetchImpl, onExitCode, onSaved }: Props) {
       case 'about':
         return print([echo, ...aboutLines()]);
       case 'set':
+        if (command.patch.render && !findBrowser()) return print([echo, ...action('error', NO_BROWSER)]);
         dispatch({ type: 'UPDATE_SETTINGS', patch: command.patch });
         return print([echo, ...action('ok', command.message)]);
       case 'clear':
@@ -420,7 +421,7 @@ function Main({ config, fetchImpl, onExitCode, onSaved }: Props) {
 
   if (screen === 'crawling' || screen === 'saving' || !state.result) {
     const status = state.interrupted
-      ? 'Stopping. Press Ctrl+C again to quit without saving.'
+      ? 'Stopping. Press Ctrl+C again to quit now.'
       : `Crawling ${target.host}. The prompt returns when it finishes.`;
     return (
       <AppShell header={header} footer={footer(status, [['Ctrl+C', 'stop and save', interrupt]])}>

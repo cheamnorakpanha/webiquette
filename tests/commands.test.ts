@@ -34,6 +34,12 @@ describe('parseCommand', () => {
     expect(parse('/set depth')).toMatchObject({ kind: 'error' });
   });
 
+  test('/sitemap and /render are switches too', () => {
+    expect(parse('/sitemap off')).toMatchObject({ kind: 'set', patch: { sitemaps: false } });
+    expect(parse('/render')).toMatchObject({ kind: 'set', patch: { render: true } });
+    expect(parse('/render maybe')).toMatchObject({ kind: 'error' });
+  });
+
   test('/csv sets or toggles CSV export', () => {
     expect(parse('/csv on')).toMatchObject({ kind: 'set', patch: { csv: true } });
     expect(parse('/csv off')).toMatchObject({ kind: 'set', patch: { csv: false } });
@@ -56,7 +62,7 @@ describe('complete', () => {
   });
 
   test('extends to the common prefix when several match', () => {
-    expect(complete('/s')).toEqual({ line: '/s', options: ['/scrape', '/settings', '/set'] });
+    expect(complete('/s')).toEqual({ line: '/s', options: ['/scrape', '/settings', '/set', '/sitemap'] });
     expect(complete('/se')).toEqual({ line: '/set', options: ['/settings', '/set'] });
     expect(complete('/c').options).toEqual(['/csv', '/clear']);
   });

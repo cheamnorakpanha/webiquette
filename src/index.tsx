@@ -1,7 +1,9 @@
 #!/usr/bin/env bun
 import { render } from 'ink';
 import { HELP_TEXT, VERSION, parseCli } from './config';
+import { requireBrowser } from './core/render';
 import type { SavedOutput } from './core/storage';
+import { resumeHint, runHeadless } from './headless';
 import { App } from './ui/App';
 import { guardTerminal } from './ui/terminal';
 
@@ -19,8 +21,26 @@ if (cli.kind === 'error') {
   console.error(`webiquette: ${cli.message}\n\nRun with --help to see the options.`);
   process.exit(2);
 }
+if (cli.config.settings.render) {
+  try {
+    requireBrowser();
+  } catch (err) {
+    console.error(`webiquette: ${err instanceof Error ? err.message : String(err)}`);
+    process.exit(1);
+  }
+}
+if (cli.config.headless) {
+  const stop = new AbortController();
+  const interrupt = () => {
+    if (stop.signal.aborted) process.exit(130);
+    stop.abort();
+  };
+  process.on('SIGINT', interrupt);
+  process.on('SIGTERM', interrupt);
+  process.exit(await runHeadless(cli.config, { out: console.log, err: console.error, signal: stop.signal }));
+}
 if (!process.stdin.isTTY) {
-  console.error('webiquette: this is an interactive app and needs a terminal (stdin is not a TTY).');
+  console.error('webiquette: the interactive app needs a terminal (stdin is not a TTY). Use --headless in scripts.');
   process.exit(1);
 }
 
@@ -53,6 +73,7 @@ terminal.restored();
 // The alternate screen is gone once the app closes, so repeat where the results went.
 for (const output of saved) {
   console.log(`webiquette: ${output.pageCount} pages saved to ${output.dir}`);
+  if (output.resumable) console.log(resumeHint(output.dir, output.limitReached ?? false));
 }
 
 // Pending timers or sockets from an aborted crawl must not keep the process alive.

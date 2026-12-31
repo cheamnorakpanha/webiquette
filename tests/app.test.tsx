@@ -114,9 +114,9 @@ describe('App', () => {
     await app.press('/');
     expect(app.frame()).not.toContain('line start / end');
     expect(app.frame()).toContain('Show the current crawl settings');
-    expect(app.frame()).toContain('1 of 8');
+    expect(app.frame()).toContain('1 of 10');
     await app.press('\u001B[B');
-    expect(app.frame()).toContain('2 of 8');
+    expect(app.frame()).toContain('2 of 10');
     await app.press('\u0015');
 
     await app.press('/he');

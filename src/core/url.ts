@@ -128,10 +128,14 @@ export function siteKey(hostOrUrl: string): string {
   return hostname.toLowerCase().replace(/^www\./, '');
 }
 
-/** Same registrable host, treating `www.example.com` and `example.com` as one site. */
+/**
+ * Same registrable host, treating `www.example.com` and `example.com` as one
+ * site. An explicit port must match: another port is another server.
+ */
 export function isSameSite(url: string, host: string): boolean {
   const a = siteKey(url);
-  return a !== '' && a === siteKey(host);
+  if (a === '' || a !== siteKey(host)) return false;
+  return new URL(url).port === (host.match(/:(\d+)$/)?.[1] ?? '');
 }
 
 /**

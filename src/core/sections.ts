@@ -1,6 +1,8 @@
-import { extractPage } from './extractor';
-import { discardBody, isHtmlContentType, readTextCapped, type FetchLike } from './http';
-import { isAllowed, type RobotsPolicy } from './robots';
+import { PRODUCT_TOKEN } from '../config';
+import { readPage } from './extractor';
+import { discardBody, fetchChecked, isHtmlContentType, readTextCapped, type FetchLike } from './http';
+import { RobotsCache } from './origins';
+import { fetchRobots, isAllowed, type RobotsPolicy } from './robots';
 import { isSameSite, type Target } from './url';
 
 /**
@@ -25,49 +27,79 @@ const MAX_DISCOVERED = 25;
 const MAX_SEEDS_PER_SECTION = 10;
 const MAX_HOME_BYTES = 2 * 1024 * 1024;
 
-export interface DiscoverOptions {
+export interface AnalyzeOptions {
   userAgent: string;
   timeoutMs: number;
   fetchImpl?: FetchLike;
   signal?: AbortSignal;
 }
 
-/**
- * Fetch the start page (only if robots allows it) and return its same-site,
- * robots-allowed links. Used to suggest sections; any failure yields [].
- */
-export async function discoverLinks(
-  target: Target,
-  policy: RobotsPolicy,
-  options: DiscoverOptions,
-): Promise<string[]> {
-  if (!isAllowed(policy, target.url)) return [];
-  const fetchImpl = options.fetchImpl ?? fetch;
-  const timeout = AbortSignal.timeout(options.timeoutMs);
-  const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+export interface SiteAnalysis {
+  /** Moved to the origin the site really lives on when the start page redirects, e.g. to `www.`. */
+  target: Target;
+  policy: RobotsPolicy;
+  candidates: PathCandidate[];
+}
 
+/**
+ * Read robots.txt, then look at the start page for sections to offer.
+ * Throws RobotsFetchError when the host cannot be reached at all.
+ */
+export async function analyzeSite(start: Target, options: AnalyzeOptions): Promise<SiteAnalysis> {
+  const net = { ...options, productToken: PRODUCT_TOKEN };
+  const robots = new RobotsCache(net);
+  const policy = await fetchRobots(start.origin, net);
+  robots.add(start.origin, policy);
+  if (policy.status === 'unavailable') return { target: start, policy, candidates: [] };
+
+  const { url, links } = await discoverLinks(start, robots, options);
+  const { origin, host } = new URL(url);
+  if (origin === start.origin) return { target: start, policy, candidates: buildCandidates(start, policy, links) };
+
+  // The rules that matter, and that are shown, are those of the origin we end up on.
+  const target = { ...start, url: `${origin}${start.url.slice(start.origin.length)}`, origin, host };
+  const moved = await robots.get(target.url);
+  return { target, policy: moved, candidates: buildCandidates(target, moved, links) };
+}
+
+/**
+ * Fetch the start page if robots allows it. Returns where it ended up on this
+ * site, and its same-site links; any failure yields no links.
+ */
+async function discoverLinks(
+  target: Target,
+  robots: RobotsCache,
+  options: AnalyzeOptions,
+): Promise<{ url: string; links: string[] }> {
+  let last = target.url;
   try {
-    const res = await fetchImpl(target.url, {
+    const { res, url } = await fetchChecked(target.url, {
+      fetchImpl: options.fetchImpl ?? fetch,
       headers: { 'User-Agent': options.userAgent, Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.5' },
-      redirect: 'follow',
-      signal,
+      timeoutMs: options.timeoutMs,
+      signal: options.signal,
+      mayFetch: async (next) => {
+        if (!isSameSite(next, target.host)) return false;
+        last = next;
+        return isAllowed(await robots.get(next), next);
+      },
     });
-    const finalUrl = res.url || target.url;
-    const usable =
-      res.ok &&
-      isHtmlContentType(res.headers.get('content-type')) &&
-      isSameSite(finalUrl, target.host) &&
-      isAllowed(policy, finalUrl);
-    if (!usable) {
+    if (!res) return { url: last, links: [] };
+    if (!res.ok || !isHtmlContentType(res.headers.get('content-type'))) {
       await discardBody(res);
-      return [];
+      return { url: last, links: [] };
     }
     const html = await readTextCapped(res, MAX_HOME_BYTES);
-    return extractPage(html, finalUrl).links.filter(
-      (link) => isSameSite(link, target.host) && isAllowed(policy, link),
-    );
+    const { follow } = readPage(html, url, res.headers.get('x-robots-tag'));
+    const links = follow.filter((link) => {
+      if (!isSameSite(link, target.host)) return false;
+      // Links to an origin whose rules are still unread are checked by the crawl itself.
+      const policy = robots.known(link);
+      return !policy || isAllowed(policy, link);
+    });
+    return { url: last, links };
   } catch {
-    return [];
+    return { url: last, links: [] };
   }
 }
 
@@ -145,4 +177,31 @@ export function seedsFor(candidates: PathCandidate[], selected: string[]): strin
     if (chosen.has(candidate.pattern)) candidate.seeds.forEach((seed) => seeds.add(seed));
   }
   return [...seeds];
+}
+
+/**
+ * Selection made without the UI. Each path is either one of the candidates or
+ * any other allowed path, which is then crawled from its literal prefix.
+ */
+export function selectPaths(
+  target: Target,
+  policy: RobotsPolicy,
+  candidates: PathCandidate[],
+  paths: string[],
+): { scope: string[]; seeds: string[] } {
+  if (paths.length === 0) {
+    const scope = defaultSelection(candidates);
+    return { scope, seeds: seedsFor(candidates, scope) };
+  }
+  const seeds = new Set<string>();
+  for (const path of paths) {
+    if (!path.startsWith('/')) throw new Error(`--path must start with "/" (got "${path}")`);
+    const known = candidates.some((c) => c.pattern === path);
+    const from = known ? seedsFor(candidates, [path]) : [`${target.origin}${literalPrefix(path)}`];
+    for (const seed of from) {
+      if (!isAllowed(policy, seed)) throw new Error(`robots.txt disallows ${path}`);
+      seeds.add(seed);
+    }
+  }
+  return { scope: [...new Set(paths)], seeds: [...seeds] };
 }

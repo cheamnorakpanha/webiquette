@@ -1,5 +1,7 @@
 import * as cheerio from 'cheerio';
 import type { AnyNode } from 'domhandler';
+import { PRODUCT_TOKEN } from '../config';
+import { parseMetaRobots, parseRobotsHeader } from './directives';
 import type { ExtractedPage, Heading } from './types';
 import { normalizeUrl } from './url';
 
@@ -44,8 +46,21 @@ function tidyText(raw: string): string {
   return text.length > MAX_TEXT_CHARS ? text.slice(0, MAX_TEXT_CHARS) : text;
 }
 
-/** Pull the structured fields out of one HTML document. Never throws on malformed markup. */
+export interface Extraction {
+  page: ExtractedPage;
+  /** Links the page lets crawlers follow: none under `nofollow`, and never `rel="nofollow"` ones. */
+  follow: string[];
+  /** The page asked for its content not to be kept. */
+  noindex: boolean;
+}
+
+/** The structured fields of one HTML document. */
 export function extractPage(html: string, pageUrl: string): ExtractedPage {
+  return readPage(html, pageUrl).page;
+}
+
+/** Pull the structured fields and crawler directives out of one HTML document. Never throws on malformed markup. */
+export function readPage(html: string, pageUrl: string, robotsHeader?: string | null): Extraction {
   const $ = cheerio.load(html);
 
   const title =
@@ -60,11 +75,14 @@ export function extractPage(html: string, pageUrl: string): ExtractedPage {
   // Links resolve against <base href> when the page declares one.
   const base = normalizeUrl($('base[href]').first().attr('href') ?? '', pageUrl) ?? pageUrl;
   const links = new Set<string>();
+  const follow = new Set<string>();
   $('a[href]').each((_, el) => {
     const href = $(el).attr('href')?.trim();
     if (!href || href.startsWith('#')) return;
     const url = normalizeUrl(href, base);
-    if (url) links.add(url);
+    if (!url) return;
+    links.add(url);
+    if (!/(^|\s)nofollow(\s|$)/i.test($(el).attr('rel') ?? '')) follow.add(url);
   });
 
   const headings: Heading[] = [];
@@ -74,6 +92,13 @@ export function extractPage(html: string, pageUrl: string): ExtractedPage {
     if (text) headings.push({ level: Number(el.tagName.slice(1)), text });
     return undefined;
   });
+
+  const meta = parseMetaRobots(
+    $(`meta[name="robots" i], meta[name="${PRODUCT_TOKEN}" i]`)
+      .map((_, el) => $(el).attr('content') ?? '')
+      .get(),
+  );
+  const header = parseRobotsHeader(robotsHeader, PRODUCT_TOKEN);
 
   // Main text: prefer the page's own content landmark, else the body minus site chrome.
   $(NOISE).remove();
@@ -89,5 +114,9 @@ export function extractPage(html: string, pageUrl: string): ExtractedPage {
   const rootNode = root.get(0);
   if (rootNode) collectText(rootNode, parts);
 
-  return { title, description, headings, text: tidyText(parts.join('')), links: [...links] };
+  return {
+    page: { title, description, headings, text: tidyText(parts.join('')), links: [...links] },
+    follow: meta.nofollow || header.nofollow ? [] : [...follow],
+    noindex: meta.noindex || header.noindex,
+  };
 }
