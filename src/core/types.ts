@@ -23,6 +23,10 @@ export interface PageResult extends ExtractedPage {
   durationMs: number;
   attempts: number;
   redirectedTo?: string;
+  /** The address the page names as its main one. */
+  canonical?: string;
+  /** The site answered with a CAPTCHA or "access denied" page instead of the content. */
+  blocked?: true;
   /** Informational, e.g. why the body was not extracted. */
   note?: string;
   error?: string;
@@ -48,6 +52,8 @@ export interface CrawlResult {
   aborted: boolean;
   /** True when maxPages was hit with URLs still queued. */
   limitReached: boolean;
+  /** Why the crawl gave up, when the site kept refusing it. */
+  refused?: string;
   startedAt: number;
   finishedAt: number;
 }

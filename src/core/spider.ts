@@ -1,9 +1,10 @@
+import { isChallengePage, isChallengeResponse } from './blocks';
 import { PRODUCT_TOKEN } from '../config';
 import { readPage, type Extraction } from './extractor';
 import { describeError, discardBody, isHtmlContentType, readTextCapped, type FetchLike } from './http';
 import { RobotsCache } from './origins';
 import type { PageRenderer } from './render';
-import { effectiveDelayMs, isAllowed, matchesPattern, type RobotsPolicy } from './robots';
+import { effectiveDelayMs, isAllowed, isUnderPath, type RobotsPolicy } from './robots';
 import { readSitemaps } from './sitemap';
 import type { CrawlProgress, CrawlResult, ExtractedPage, PageResult } from './types';
 import { hasSkippableExtension, isSameSite, normalizeUrl, robotsPath, urlKey } from './url';
@@ -48,14 +49,21 @@ export interface FrontierItem {
   seed: boolean;
 }
 
+/** How plainly a site says no. A CAPTCHA or 429 is aimed at us; a 403 may just be a private page. */
+type Refusal = 'challenge' | 'rate-limit' | 'forbidden';
+const REFUSAL_WEIGHT: Record<Refusal, number> = { challenge: 2, 'rate-limit': 2, forbidden: 1 };
+/** Give up after this much refusal in a row: 5 challenges or rate limits, or 10 plain 403s. */
+const MAX_REFUSAL = 10;
+
 type Attempt =
-  | { kind: 'page'; page: PageResult; queued?: FrontierItem[] }
+  | { kind: 'page'; page: PageResult; queued?: FrontierItem[]; refusal?: Refusal }
   | { kind: 'retry'; status: number | null; error: string; retryAfterMs: number }
   | { kind: 'aborted' };
 
 const MAX_BODY_BYTES = 5 * 1024 * 1024;
 const MAX_BACKOFF_MS = 30_000;
-const MAX_RETRY_AFTER_MS = 60_000;
+/** A site that asks for a longer pause than this is left alone, to be resumed later. */
+const MAX_RETRY_AFTER_MS = 5 * 60_000;
 const MAX_FRONTIER = 50_000;
 
 const EMPTY: ExtractedPage = { title: '', description: '', headings: [], text: '', links: [] };
@@ -65,7 +73,7 @@ function retryAfterMs(res: Response): number {
   if (!header) return 0;
   const seconds = Number(header);
   const ms = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(header) - Date.now();
-  return Number.isFinite(ms) ? Math.min(Math.max(ms, 0), MAX_RETRY_AFTER_MS) : 0;
+  return Number.isFinite(ms) ? Math.max(ms, 0) : 0;
 }
 
 /**
@@ -89,6 +97,11 @@ export class Spider {
   private readonly robots: RobotsCache;
   private delayMs: number;
   private readingSitemaps = false;
+  /** Weight of the refusals since the last page that worked. */
+  private refusals = 0;
+  private refused: string | undefined;
+  /** Canonical address and text of each saved page, to keep one copy of pages with many addresses. */
+  private readonly contents = new Map<string, string>();
   private readonly inFlight = new Set<string>();
   private readonly pages: PageResult[] = [];
   private readonly abort = new AbortController();
@@ -141,6 +154,31 @@ export class Spider {
     };
   }
 
+  /** End the crawl because the site does not want it. */
+  private giveUp(reason: string): void {
+    if (this.stopped) return;
+    this.refused = reason;
+    this.stop();
+  }
+
+  private countRefusal(page: PageResult, refusal: Refusal | undefined): void {
+    if (refusal) {
+      this.refusals += REFUSAL_WEIGHT[refusal];
+      if (this.refusals < MAX_REFUSAL) return;
+      const how = { challenge: 'showing a CAPTCHA or block page', 'rate-limit': 'answering "too many requests" (429)', forbidden: 'answering "forbidden" (403)' };
+      this.giveUp(`The site kept ${how[refusal]}, so the crawl was stopped`);
+    } else if (page.ok && !page.redirectedTo) this.refusals = 0;
+  }
+
+  /** The address an identical copy was saved under, for pages that name the same canonical address. */
+  private copyOf(page: PageResult): string | undefined {
+    if (!page.canonical || !page.text) return undefined;
+    const key = `${urlKey(page.canonical)} ${Bun.hash(`${page.title}\n${page.text}`)}`;
+    const first = this.contents.get(key);
+    if (first === undefined) this.contents.set(key, page.url);
+    return first;
+  }
+
   private get queued(): number {
     return this.frontier.length + this.listed.length;
   }
@@ -167,7 +205,8 @@ export class Spider {
     return {
       pages: this.pages,
       stats: this.snapshot(),
-      aborted: this.stopped,
+      aborted: this.stopped && this.refused === undefined,
+      ...(this.refused === undefined ? {} : { refused: this.refused }),
       limitReached: this.started >= this.opts.maxPages && this.queued > 0,
       startedAt: this.startedAt,
       finishedAt: Date.now(),
@@ -180,6 +219,7 @@ export class Spider {
       this.pages.push(page);
       this.exact.add(page.url);
       this.seen.add(urlKey(page.url));
+      this.copyOf(page);
       if (page.ok) this.done++;
       else this.failed++;
     }
@@ -265,10 +305,12 @@ export class Spider {
 
       let page: PageResult | null;
       let queued: FrontierItem[] = [];
+      let refusal: Refusal | undefined;
       try {
         const outcome = await this.process(item);
         page = outcome?.page ?? null;
         queued = outcome?.queued ?? [];
+        refusal = outcome?.refusal;
       } catch (err) {
         page = this.stopped ? null : this.failure(item, null, describeError(err), 1, Date.now());
       }
@@ -279,6 +321,7 @@ export class Spider {
         if (page.ok) this.done++;
         else this.failed++;
         this.opts.onPage?.(page, queued);
+        this.countRefusal(page, refusal);
       } else {
         // Interrupted mid-request: it was never fetched, so it goes back in the queue.
         this.started--;
@@ -291,7 +334,7 @@ export class Spider {
   }
 
   /** Fetch one URL with retries. Returns null when the crawl was stopped meanwhile. */
-  private async process(item: FrontierItem): Promise<{ page: PageResult; queued?: FrontierItem[] } | null> {
+  private async process(item: FrontierItem): Promise<{ page: PageResult; queued?: FrontierItem[]; refusal?: Refusal } | null> {
     const t0 = Date.now();
     const base = this.opts.backoffBaseMs ?? 1000;
 
@@ -302,15 +345,23 @@ export class Spider {
       if (result.kind === 'aborted') return null;
       if (result.kind === 'page') return result;
 
+      if (result.retryAfterMs > MAX_RETRY_AFTER_MS) {
+        this.giveUp(`The site asked for a pause of ${Math.ceil(result.retryAfterMs / 60_000)} minutes, so the crawl was stopped`);
+        return null;
+      }
+      // A server asking us to back off applies to every worker, not just this one.
+      if (result.retryAfterMs > 0) this.nextSlot = Math.max(this.nextSlot, Date.now() + result.retryAfterMs);
+
       if (attempt > this.opts.maxRetries) {
         const tries = attempt === 1 ? '1 attempt' : `${attempt} attempts`;
-        return { page: this.failure(item, result.status, `${result.error} (gave up after ${tries})`, attempt, t0) };
+        return {
+          page: this.failure(item, result.status, `${result.error} (gave up after ${tries})`, attempt, t0),
+          refusal: result.status === 429 ? 'rate-limit' : undefined,
+        };
       }
 
       const backoff = Math.min(base * 2 ** (attempt - 1), MAX_BACKOFF_MS);
       const wait = Math.max(backoff + Math.random() * backoff * 0.25, result.retryAfterMs);
-      // A server asking us to back off applies to every worker, not just this one.
-      if (result.retryAfterMs > 0) this.nextSlot = Math.max(this.nextSlot, Date.now() + result.retryAfterMs);
       if (!(await this.sleep(wait))) return null;
     }
   }
@@ -353,6 +404,13 @@ export class Spider {
       attempts: attempt,
     };
 
+    const challenge = (): Attempt => ({
+      kind: 'page',
+      page: { ...EMPTY, ...common, ok: false, blocked: true, error: 'Blocked: the site showed a CAPTCHA or block page' },
+      refusal: 'challenge',
+    });
+    if (isChallengeResponse(res.headers)) return challenge();
+
     if (status === 429 || status >= 500) {
       return { kind: 'retry', status, error: `HTTP ${status}`, retryAfterMs: retryAfterMs(res) };
     }
@@ -372,7 +430,7 @@ export class Spider {
     }
 
     if (status < 200 || status >= 400) {
-      return { kind: 'page', page: { ...EMPTY, ...common, ok: false, error: `HTTP ${status}` } };
+      return { kind: 'page', page: { ...EMPTY, ...common, ok: false, error: `HTTP ${status}` }, refusal: status === 403 ? 'forbidden' : undefined };
     }
 
     if (!isHtml) {
@@ -385,10 +443,13 @@ export class Spider {
     let note: string | undefined;
     try {
       extracted = readPage(html, item.url, robotsTag);
+      // Checked before any JavaScript runs: a challenge is a refusal, not something to get past.
+      if (isChallengePage(html, extracted.page)) return challenge();
       if (this.opts.renderer && !extracted.noindex) {
         try {
           const rendered = await this.opts.renderer.render(item.url, html, this.abort.signal);
           extracted = readPage(rendered, item.url, robotsTag);
+          if (isChallengePage(rendered, extracted.page)) return challenge();
         } catch (err) {
           if (this.stopped) return { kind: 'aborted' };
           note = `JavaScript could not be run (${describeError(err)}); used the plain HTML`;
@@ -408,7 +469,17 @@ export class Spider {
     if (extracted.noindex) {
       return { kind: 'page', page: { ...EMPTY, ...common, ok: true, note: 'noindex: the page asks not to be kept' }, queued };
     }
-    return { kind: 'page', page: { ...extracted.page, ...common, ok: true, ...(note ? { note } : {}) }, queued };
+    const page: PageResult = {
+      ...extracted.page,
+      ...common,
+      ok: true,
+      ...(extracted.canonical ? { canonical: extracted.canonical } : {}),
+      ...(note ? { note } : {}),
+    };
+    const original = this.copyOf(page);
+    if (original === undefined) return { kind: 'page', page, queued };
+    const copy = { ...EMPTY, ...common, ok: true, canonical: page.canonical, note: `Same content as ${original}` };
+    return { kind: 'page', page: copy, queued };
   }
 
   private failure(item: FrontierItem, status: number | null, error: string, attempts: number, t0: number): PageResult {
@@ -428,7 +499,7 @@ export class Spider {
 
   private inScope(url: string): boolean {
     const path = robotsPath(url);
-    return this.opts.scope.some((pattern) => matchesPattern(pattern, path));
+    return this.opts.scope.some((pattern) => isUnderPath(pattern, path));
   }
 
   /**

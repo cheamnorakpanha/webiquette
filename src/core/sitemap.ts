@@ -1,4 +1,4 @@
-import * as cheerio from 'cheerio';
+import { Parser } from 'htmlparser2';
 import { discardBody, fetchChecked, readStreamCapped, type FetchLike } from './http';
 import { normalizeUrl } from './url';
 
@@ -21,15 +21,31 @@ export function parseSitemap(text: string, baseUrl: string): ParsedSitemap {
   if (!body.startsWith('<')) {
     return { pages: urls(body.split(/\r?\n/).filter((line) => /^https?:\/\//i.test(line.trim()))), sitemaps: [] };
   }
-  const $ = cheerio.load(body, { xml: true });
-  const locs = (selector: string) =>
-    urls(
-      $(selector)
-        .map((_, el) => $(el).text().trim())
-        .get()
-        .filter(Boolean),
-    );
-  return { pages: locs('urlset > url > loc'), sitemaps: locs('sitemapindex > sitemap > loc') };
+  const pages: string[] = [];
+  const sitemaps: string[] = [];
+  const path: string[] = [];
+  let loc = '';
+  const parser = new Parser(
+    {
+      onopentagname: (name) => {
+        path.push(name);
+        loc = '';
+      },
+      ontext: (part) => {
+        loc += part;
+      },
+      onclosetag: () => {
+        const where = path.slice(-3).join('>');
+        if (loc.trim() && where === 'urlset>url>loc') pages.push(loc.trim());
+        if (loc.trim() && where === 'sitemapindex>sitemap>loc') sitemaps.push(loc.trim());
+        path.pop();
+        loc = '';
+      },
+    },
+    { xmlMode: true },
+  );
+  parser.end(body);
+  return { pages: urls(pages), sitemaps: urls(sitemaps) };
 }
 
 export interface SitemapOptions {
@@ -106,6 +122,6 @@ async function readSitemapBody(body: ReadableStream<Uint8Array>): Promise<string
   return readStreamCapped(
     gzipped ? plain.pipeThrough(new DecompressionStream('gzip')) : plain,
     MAX_SITEMAP_BYTES,
-    new TextDecoder(),
+    () => new TextDecoder(),
   );
 }

@@ -63,7 +63,7 @@ describe('App', () => {
     await app.sees('robots.txt found');
     expect(app.frame()).toContain('Allowed (3)');
     expect(app.frame()).toContain('Disallowed (1)');
-    expect(app.frame()).toContain('COMING SOON');
+    expect(app.frame()).toContain('OFF LIMITS');
     expect(app.frame()).toContain('/admin/');
     expect(app.frame()).toContain('https://example.com/sitemap.xml');
 

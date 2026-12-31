@@ -34,7 +34,7 @@ webiquette https://example.com --depth 2 --max-pages 50 --csv
 webiquette https://example.com --headless --path /blog --path /docs --max-pages 200
 ```
 
-Without `--path` it crawls the path of the URL, or the whole site for a bare domain. Progress goes to stderr; the output folder is the only thing on stdout. The exit code is 0 when pages were saved, 1 when the site could not be crawled or no page could be read, 2 for wrong options and 130 when interrupted.
+Without `--path` it crawls the path of the URL, or the whole site for a bare domain. Progress goes to stderr; the output folder is the only thing on stdout. The exit code is 0 when pages were saved, 1 when the site could not be crawled or no page could be read, 2 for wrong options, 3 when the site refused and the crawl gave up, and 130 when interrupted.
 
 ## Resuming a crawl
 
@@ -44,12 +44,12 @@ Every finished page is appended to `crawl.jsonl` in the output folder right away
 webiquette --resume "<output folder>" --max-pages 500
 ```
 
-It runs without the UI, reads robots.txt again, keeps the original URL, paths, depth and settings unless you override them, and does not crawl saved pages again. Pages that failed for a temporary reason (no answer, 429, 5xx) are retried.
+It runs without the UI, reads robots.txt again, keeps the original URL, paths, depth and settings unless you override them, and does not crawl saved pages again. Pages that failed for a temporary reason (no answer, 403, 429, 5xx, a block page) are retried.
 
 ## How it works
 
 1. **URL**: paste or type an address. The scheme is optional (`https` is assumed); the host is lowercased, the fragment and default port are dropped, and a root path is added.
-2. **robots.txt**: the app fetches `/robots.txt` and shows two columns, allowed paths in green and disallowed paths in red (labelled "Coming soon"), plus `Crawl-delay` and `Sitemap` entries.
+2. **robots.txt**: the app fetches `/robots.txt` and shows two columns, allowed paths in green and disallowed paths in red (marked "Off limits"), plus `Crawl-delay` and `Sitemap` entries.
 3. **Select**: tick the paths to crawl. Disallowed paths are listed but cannot be selected.
 4. **Crawl**: live counts of queued, in-progress, done and failed pages, the URLs being fetched, and elapsed time.
 5. **Results**: files are written to `~/Downloads/<domain>_<YYYY-MM-DD_HH-mm-ss>/` (on Windows, `C:\Users\<name>\Downloads\...`).
@@ -131,7 +131,7 @@ Other fallbacks:
 - **Selectable paths**: the whole site (`/`), each explicit `Allow:` rule, the path of the URL you pasted, and the top-level sections linked from the start page.
 - **Each origin has its own rules**: `www.example.com` and `example.com`, or http and https, are checked against their own robots.txt. If the start page redirects to another origin of the site, that origin's rules are the ones shown.
 - **Page directives**: `noindex` (meta tag or `X-Robots-Tag`) means the page is listed without its content. `nofollow`, on the page or on a link, means those links are not followed.
-- **Scope**: only links under a selected path are followed, and every URL, including redirect targets, is checked against the rules again right before it is fetched.
+- **Scope**: only links under a selected path are followed (`/docs` covers `/docs/intro` but not `/docs-old`; use `/docs*` with `--path` for both), and every URL, including redirect targets, is checked against the rules again right before it is fetched.
 
 ## Crawl behaviour
 
@@ -139,7 +139,10 @@ Other fallbacks:
 - Same site only. `www.example.com` and `example.com` count as one site; other subdomains and other ports do not.
 - Pages listed in the sitemaps named by robots.txt (indexes and `.gz` included) are crawled after the linked ones, within the same rules, paths and page limit. They count as one hop, so `--depth 0` ignores them.
 - Requests to the host are spaced by the delay across all workers, so concurrency never exceeds the politeness budget.
-- 429 and 5xx responses, timeouts and network errors are retried with exponential backoff; `Retry-After` is honored. Other 4xx responses are recorded as failed without a retry.
+- A CAPTCHA or "access denied" page is recorded as blocked, never as content, and Webiquette does not try to get past it. After 5 of those or 429s in a row, or 10 plain 403s, the crawl stops and can be resumed later.
+- 429 and 5xx responses, timeouts and network errors are retried with exponential backoff; `Retry-After` is honored; if it asks for more than 5 minutes the crawl stops instead, to be resumed later. Other 4xx responses are recorded as failed without a retry.
+- When pages name the same canonical address and have the same text, the first is kept in full and the others are listed as copies of it.
+- Pages that take too long to parse or are nested absurdly deep are recorded as failed.
 - Non-HTML responses are recorded with their content type and not parsed. Links to obvious assets (images, PDFs, archives) are not followed.
 - Pages are read as plain HTML unless you turn on `--render`.
 
@@ -183,6 +186,8 @@ src/
     directives.ts    noindex and nofollow
     sections.ts      looks at the start page and builds the list of selectable paths
     sitemap.ts       sitemap reader
+    html.ts          HTML parsing with limits
+    blocks.ts        recognizes CAPTCHA and block pages
     extractor.ts     title, description, headings, main text, links
     spider.ts        frontier, worker pool, politeness, retries
     render.ts        runs JavaScript in an installed browser

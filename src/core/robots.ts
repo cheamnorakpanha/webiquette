@@ -177,6 +177,18 @@ export function matchesPattern(pattern: string, path: string): boolean {
 }
 
 /**
+ * Is a path inside a chosen one? Unlike a robots rule, `/docs` means the docs
+ * section, `/docs/intro` and `/docs?page=2` but not `/docs-old`. Patterns with
+ * `*` or `$`, or that end in punctuation such as `/blog-`, match as in robots.txt.
+ */
+export function isUnderPath(pattern: string, path: string): boolean {
+  if (/[*$]/.test(pattern) || !/[\p{L}\p{N}]$/u.test(pattern)) return matchesPattern(pattern, path);
+  if (!matchesPattern(pattern, path)) return false;
+  const next = canonicalize(path)[canonicalize(pattern).length];
+  return next === undefined || next === '/' || next === '?';
+}
+
+/**
  * May we fetch this URL (or path)? The longest matching rule wins and Allow
  * wins ties; no matching rule means allowed.
  */

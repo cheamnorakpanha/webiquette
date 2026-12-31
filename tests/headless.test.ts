@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { parseCli, type AppConfig } from '../src/config';
 import type { FetchLike } from '../src/core/http';
 import { runHeadless } from '../src/headless';
-import { fakeSite, html, links } from './helpers';
+import { fakeSite, html, links, type Route } from './helpers';
 
 const temp = await mkdtemp(join(tmpdir(), 'webiquette-headless-'));
 afterAll(() => rm(temp, { recursive: true, force: true }));
@@ -119,6 +119,19 @@ describe('resume', () => {
 
     const second = await run(['--resume', first.dir], fakeSite(SITE).fetch);
     expect(titles(await second.results())).toEqual(['About', 'Home', 'One', 'Two']);
+  });
+
+  test('exits with 3 when the site refuses, and picks those pages up later', async () => {
+    const many = Array.from({ length: 12 }, (_, i) => `/m${i}`);
+    const routes = (route: Route) => ({ '/': html(links(...many), 'Home'), ...Object.fromEntries(many.map((p) => [p, route])) });
+    const first = await run(start('--concurrency', '1'), fakeSite(routes({ status: 403 })).fetch);
+    expect(first.code).toBe(3);
+    expect(first.err).toContain('403');
+    expect(await first.results()).toMatchObject({ complete: false, aborted: false });
+
+    const second = await run(['--resume', first.dir], fakeSite(routes(html('ok', 'M'))).fetch);
+    expect(second.code).toBe(0);
+    expect(titles(await second.results())).toEqual(['Home', ...many.map(() => 'M')]);
   });
 
   test('says so when there is nothing to resume', async () => {

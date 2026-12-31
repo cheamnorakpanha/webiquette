@@ -60,9 +60,9 @@ export class Journal {
   }
 }
 
-/** Failures worth another try after a restart: no answer at all, or a server that was busy. */
+/** Failures worth another try after a restart: no answer at all, a busy server, or a site that was refusing us. */
 function isTemporary(page: PageResult): boolean {
-  return !page.ok && (page.status === null || page.status === 429 || page.status >= 500);
+  return !page.ok && (page.blocked || page.status === null || page.status === 403 || page.status === 429 || page.status >= 500);
 }
 
 /** Read the journal of an unfinished crawl. Throws with a readable message when there is none. */

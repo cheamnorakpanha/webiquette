@@ -95,7 +95,7 @@ export async function openCrawl(request: CrawlRequest): Promise<Crawl> {
         csv: settings.csv,
         dir: journal.dir,
       });
-      const finished = !result.aborted && !result.limitReached;
+      const finished = !result.aborted && !result.limitReached && !result.refused;
       if (finished) journal.remove();
       return { ...saved, resumable: !finished && journal.error === null, limitReached: result.limitReached };
     },

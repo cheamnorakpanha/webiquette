@@ -45,6 +45,8 @@ export function Summary({ host, result, output, saveError, interrupted, onNew, o
 
   const headline = stopped
     ? { badge: 'STOPPED', tint: theme.warning, text: `Crawl of ${host} stopped early.`, note: ' Partial results were kept.' }
+    : result.refused
+      ? { badge: 'REFUSED', tint: theme.warning, text: `${result.refused}.`, note: '' }
     : empty
       ? { badge: 'EMPTY', tint: theme.warning, text: `Nothing was fetched from ${host}.`, note: '' }
       : { badge: 'DONE', tint: theme.success, text: `Crawl of ${host} finished.`, note: '' };

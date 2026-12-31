@@ -2,8 +2,8 @@ import { PRODUCT_TOKEN } from '../config';
 import { readPage } from './extractor';
 import { discardBody, fetchChecked, isHtmlContentType, readTextCapped, type FetchLike } from './http';
 import { RobotsCache } from './origins';
-import { fetchRobots, isAllowed, type RobotsPolicy } from './robots';
-import { isSameSite, type Target } from './url';
+import { fetchRobots, isAllowed, isUnderPath, type RobotsPolicy } from './robots';
+import { isSameSite, robotsPath, type Target } from './url';
 
 /**
  * Something the user can choose to crawl: a robots-style path pattern plus the
@@ -118,8 +118,7 @@ export function buildCandidates(target: Target, policy: RobotsPolicy, links: str
   const add = (candidate: PathCandidate) => {
     if (!out.has(candidate.pattern)) out.set(candidate.pattern, candidate);
   };
-  const under = (prefix: string) =>
-    links.filter((link) => new URL(link).pathname.startsWith(prefix)).length;
+  const under = (path: string) => links.filter((link) => isUnderPath(path, robotsPath(link))).length;
 
   if (target.path !== '/' && isAllowed(policy, target.url)) {
     add({ pattern: target.path, source: 'input', seeds: [target.url], linkCount: under(target.path) });
@@ -136,7 +135,7 @@ export function buildCandidates(target: Target, policy: RobotsPolicy, links: str
     if (prefix.length <= 1) continue; // same as the whole site
     const seed = `${target.origin}${prefix}`;
     if (!isAllowed(policy, seed)) continue;
-    add({ pattern: rule.pattern, source: 'robots', seeds: [seed], linkCount: under(prefix) });
+    add({ pattern: rule.pattern, source: 'robots', seeds: [seed], linkCount: under(rule.pattern) });
   }
 
   const sections = new Map<string, string[]>();

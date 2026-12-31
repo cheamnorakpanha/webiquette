@@ -209,7 +209,7 @@ export function ErrorLine({ message }: { message: string }) {
 export function DisallowedPanel({ patterns, maxRows, share = true }: { patterns: string[]; maxRows: number; share?: boolean }) {
   const shown = patterns.slice(0, maxRows);
   return (
-    <Panel title={`Disallowed (${patterns.length})`} tint={theme.danger} share={share} meta={<Badge text="COMING SOON" tint={theme.warning} />}>
+    <Panel title={`Disallowed (${patterns.length})`} tint={theme.danger} share={share} meta={<Badge text="OFF LIMITS" tint={theme.warning} />}>
       {patterns.length === 0 ? (
         <Text color={theme.muted}>Nothing is disallowed.</Text>
       ) : (

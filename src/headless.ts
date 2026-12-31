@@ -18,12 +18,13 @@ export interface HeadlessIo {
 
 const EXIT_OK = 0;
 const EXIT_FAILED = 1;
+const EXIT_REFUSED = 3;
 const EXIT_INTERRUPTED = 130;
 
 /**
  * Crawl without the UI, for scripts and scheduled jobs. Resolves to the exit
  * code: 0 when pages were saved, 1 when the site could not be crawled or
- * nothing could be read, 130 when interrupted.
+ * nothing could be read, 3 when the site refused and the crawl gave up, 130 when interrupted.
  */
 export async function runHeadless(config: AppConfig, io: HeadlessIo): Promise<number> {
   try {
@@ -99,10 +100,12 @@ async function crawlOnce(config: AppConfig, io: HeadlessIo): Promise<number> {
   const { done, failed, blocked } = result.stats;
   io.err(`${done} pages done, ${failed} failed, ${blocked} blocked by robots.txt`);
   if (result.limitReached) io.err(`Page limit reached with ${result.stats.queued} URLs still queued.`);
+  if (result.refused) io.err(`${result.refused}. Try again much later, or ask the site's owner.`);
   if (saved.resumable) io.err(resumeHint(saved.dir, result.limitReached));
   io.out(saved.dir);
 
   if (result.aborted) return EXIT_INTERRUPTED;
+  if (result.refused) return EXIT_REFUSED;
   return done > 0 ? EXIT_OK : EXIT_FAILED;
 }
 

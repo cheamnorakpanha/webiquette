@@ -256,10 +256,12 @@ function Main({ config, fetchImpl, onExitCode, onSaved }: Props) {
   // So does the outcome of each crawl.
   useEffect(() => {
     if (!state.output || !state.target || !state.result) return;
-    const stopped = state.result.aborted;
+    const { refused } = state.result;
+    const stopped = state.result.aborted || refused !== undefined;
     onSaved?.(state.output);
     print(
       action(stopped ? 'warn' : 'ok', `${stopped ? 'Stopped' : 'Finished'} crawling ${state.target.host}`, [
+        ...(refused ? [`${refused}.`] : []),
         `${state.output.pageCount} pages saved to ${state.output.dir}`,
       ]),
     );

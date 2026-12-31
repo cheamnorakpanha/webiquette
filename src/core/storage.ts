@@ -125,9 +125,10 @@ export async function saveResults(request: SaveRequest): Promise<SavedOutput> {
     startedAt: new Date(result.startedAt).toISOString(),
     finishedAt: new Date(result.finishedAt).toISOString(),
     durationMs: result.finishedAt - result.startedAt,
-    complete: !result.aborted && !result.limitReached,
+    complete: !result.aborted && !result.limitReached && !result.refused,
     aborted: result.aborted,
     limitReached: result.limitReached,
+    refused: result.refused ?? null,
     scope: request.scope,
     settings: request.settings,
     robots: {
